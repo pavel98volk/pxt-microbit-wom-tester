@@ -1,0 +1,67 @@
+suite({
+  title: "Example Project (All Passing Checks)",
+  defaultTimeoutMs: 10000,
+  startupWaitMs: 400,
+  resetBeforeEach: false,
+});
+
+analysis("Variables are initialized before change-by", ({ code, expect }) => {
+  expect(code.findChangeBeforeSet()).toEqual(
+    [],
+    "Every variable must be initialized with 'set' before using 'change by'",
+  );
+});
+
+test("Pressing A flashes external RGB module red (255, 0, 0)", async ({ sim, expect, wait }) => {
+  await sim.microbit.button("A").click();
+  const rgb = await sim.waitForModule("rgb", 1, {
+    timeoutMs: 2000,
+    message: "Expected RGB module #1 to spawn when button A is pressed",
+  });
+
+  await wait.until(() => rgb.isRgb(255, 0, 0), {
+    timeoutMs: 2000,
+    intervalMs: 50,
+    message: "Expected external RGB module to flash red (~255, 0, 0) on button A",
+  });
+  expect(rgb.isColor("red")).toBe(true, "RGB color classifier should identify red");
+  expect(rgb.isRgb(255, 0, 0)).toBe(true, "RGB output must be red (255, 0, 0 ±5)");
+});
+
+test("Pressing B flashes external RGB module green (0, 255, 0)", async ({ sim, expect, wait }) => {
+  await sim.microbit.button("B").click();
+  const rgb = await sim.waitForModule("rgb", 1);
+
+  await wait.until(() => rgb.isRgb(0, 255, 0), {
+    timeoutMs: 2000,
+    intervalMs: 50,
+    message: "Expected external RGB module to flash green (~0, 255, 0) on button B",
+  });
+  expect(rgb.isColor("green")).toBe(true, "RGB color classifier should identify green");
+  expect(rgb.isRgb(0, 255, 0)).toBe(true, "RGB output must be green (0, 255, 0 ±5)");
+});
+
+test("Pressing logo spawns 360° servo and moves it to 25°", async ({ sim, expect, wait }) => {
+  await sim.microbit.logo.click();
+  const servo = await sim.waitForModule("servo:360", 1, { timeoutMs: 2000 });
+
+  await wait.until(() => Math.abs(servo.angle() - 25) <= 2, {
+    timeoutMs: 2000,
+    intervalMs: 50,
+    message: "Expected 360-degree servo to rotate to 25°",
+  });
+  expect(servo.targetAngle()).toBeCloseTo(25, 0.5, "Servo target angle should be 25°");
+  expect(servo.angle()).toBeCloseTo(25, 2, "Servo animated angle should settle near 25° (±2°)");
+});
+
+test("External button lights LED (2, 2) while held and turns it off on release", async ({ sim, expect, wait }) => {
+  const btn = await sim.waitForModule("button", 1, { timeoutMs: 2000 });
+
+  btn.press();
+  await wait.until(() => sim.led.isLit(2, 2), { timeoutMs: 1500, intervalMs: 40 });
+  expect(sim.led.isLit(2, 2)).toBe(true);
+
+  btn.release();
+  await wait.until(() => !sim.led.isLit(2, 2), { timeoutMs: 1500, intervalMs: 40 });
+  expect(sim.led.isLit(2, 2)).toBe(false);
+});
