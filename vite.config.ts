@@ -17,6 +17,7 @@ const proxyConfig = {
 interface TestSuiteMeta {
   file: string;
   name: string;
+  descriptionFile?: string;
 }
 
 function extractSuiteTitle(source: string, fallbackName: string): string {
@@ -27,12 +28,26 @@ function extractSuiteTitle(source: string, fallbackName: string): string {
   return titleMatch[2].trim() || fallbackName;
 }
 
-function readBuiltInSuites(testsDir: string): { suites: TestSuiteMeta[]; files: Map<string, string> } {
+function readBuiltInSuites(testsDir: string): {
+  suites: TestSuiteMeta[];
+  files: Map<string, string>;
+  descriptions: Map<string, string>;
+} {
   const files = new Map<string, string>();
+  const descriptions = new Map<string, string>();
   const suites: TestSuiteMeta[] = [];
 
   if (!fs.existsSync(testsDir)) {
-    return { suites, files };
+    return { suites, files, descriptions };
+  }
+
+  const descriptionsDir = path.join(testsDir, "descriptions");
+  if (fs.existsSync(descriptionsDir)) {
+    for (const d of fs.readdirSync(descriptionsDir, { withFileTypes: true })) {
+      if (d.isFile() && d.name.endsWith(".md")) {
+        descriptions.set(d.name, fs.readFileSync(path.join(descriptionsDir, d.name), "utf-8"));
+      }
+    }
   }
 
   const entries = fs
@@ -44,13 +59,18 @@ function readBuiltInSuites(testsDir: string): { suites: TestSuiteMeta[]; files: 
   for (const file of entries) {
     const fullPath = path.join(testsDir, file);
     const content = fs.readFileSync(fullPath, "utf-8");
-    const fallback = file.replace(/\.womts$/i, "");
-    const name = extractSuiteTitle(content, fallback);
-    suites.push({ file, name });
+    const stem = file.replace(/\.womts$/i, "");
+    const name = extractSuiteTitle(content, stem);
+    const descFileName = `${stem}.md`;
+    const meta: TestSuiteMeta = { file, name };
+    if (descriptions.has(descFileName)) {
+      meta.descriptionFile = `descriptions/${descFileName}`;
+    }
+    suites.push(meta);
     files.set(file, content);
   }
 
-  return { suites, files };
+  return { suites, files, descriptions };
 }
 
 function womTestsPlugin(): Plugin {
@@ -83,6 +103,18 @@ function womTestsPlugin(): Plugin {
       }
     }
 
+    if (rel.startsWith("tests/descriptions/") && rel.endsWith(".md")) {
+      const file = path.basename(rel);
+      const { descriptions } = readBuiltInSuites(testsDir);
+      const content = descriptions.get(file);
+      if (content !== undefined) {
+        return {
+          contentType: "text/markdown; charset=utf-8",
+          body: content,
+        };
+      }
+    }
+
     return null;
   };
 
@@ -107,7 +139,7 @@ function womTestsPlugin(): Plugin {
       });
     },
     generateBundle() {
-      const { suites, files } = readBuiltInSuites(testsDir);
+      const { suites, files, descriptions } = readBuiltInSuites(testsDir);
       this.emitFile({
         type: "asset",
         fileName: ".nojekyll",
@@ -122,6 +154,13 @@ function womTestsPlugin(): Plugin {
         this.emitFile({
           type: "asset",
           fileName: `tests/${file}`,
+          source,
+        });
+      }
+      for (const [file, source] of descriptions.entries()) {
+        this.emitFile({
+          type: "asset",
+          fileName: `tests/descriptions/${file}`,
           source,
         });
       }

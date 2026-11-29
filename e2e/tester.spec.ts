@@ -20,13 +20,35 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     // Verify built-in suites loaded in dropdown
     const suiteSelect = page.locator("#suite-select");
     await expect(suiteSelect.locator('option[value="example_project.womts"]')).toHaveCount(1);
-    await expect(suiteSelect.locator('option[value="example_project_passing.womts"]')).toHaveCount(1);
+    await expect(suiteSelect.locator('option[value="windshield_wipers.womts"]')).toHaveCount(1);
+
+    // Check descr. button & popup for windshield_wipers.womts
+    await suiteSelect.selectOption("windshield_wipers.womts");
+    const descrBtn = page.locator("#suite-descr-btn");
+    await expect(descrBtn).toBeVisible();
+    await descrBtn.click();
+
+    const descrModal = page.locator("#descr-modal");
+    await expect(descrModal).toBeVisible();
+    await expect(page.locator("#descr-modal-body")).toContainText("Task 1 — Basic Wiping");
+    await expect(page.locator("#descr-modal-close-btn")).toHaveText("x");
+    await page.locator("#descr-modal-close-btn").click();
+    await expect(descrModal).toBeHidden();
 
     // Fill project URL and select example_project.womts
     await page.locator("#project-url-input").fill(projectUrl);
     await suiteSelect.selectOption("example_project.womts");
+    await expect(descrBtn).toBeVisible();
 
     await page.locator("#start-test-btn").click();
+
+    // Description appears minimized above test results and can be maximized
+    const reportDesc = page.locator("#report-description");
+    await expect(reportDesc).toBeVisible();
+    await expect(reportDesc).not.toHaveAttribute("open", "");
+    await reportDesc.locator("summary").click();
+    await expect(reportDesc).toHaveAttribute("open", "");
+    await expect(page.locator("#report-description-body")).toContainText("External Button");
 
     // Wait for test run to finish (MakeCode + simulator boot + 5 tests)
     await expect(page.locator("#runner-status")).toHaveText(/^Done:\s+5\/6 passed/, {
@@ -101,8 +123,10 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
       buffer: Buffer.from(customSuiteContent, "utf-8"),
     });
     await expect(page.locator("#uploaded-file-label")).toContainText("custom_upload.womts");
+    await expect(descrBtn).toBeHidden();
 
     await page.locator("#start-test-btn").click();
+    await expect(reportDesc).toBeHidden();
     await expect(page.locator("#runner-status")).toHaveText(/^Done:\s+2\/2 passed/, {
       timeout: 55_000,
     });

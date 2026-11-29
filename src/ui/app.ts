@@ -7,6 +7,7 @@ import {
   type SuiteRunReport,
 } from "../runtime/runner.ts";
 import { TestAbortedError } from "../runtime/wait.ts";
+import { renderMarkdownToHtml } from "../utils/markdown.ts";
 import { parseProjectUrl } from "../utils/url.ts";
 import {
   formatReportAsJson,
@@ -17,6 +18,7 @@ import {
 interface BuiltInSuiteEntry {
   file: string;
   name: string;
+  descriptionFile?: string;
 }
 
 function escapeHtml(text: string): string {
@@ -90,6 +92,7 @@ export function mountTesterApp(root: HTMLElement): void {
           <select id="suite-select" class="select-input">
             <option value="">Loading built-in suites...</option>
           </select>
+          <button id="suite-descr-btn" class="btn btn-small" type="button" hidden>descr.</button>
           <label id="suite-drop-zone" class="file-upload-label">
             <span id="uploaded-file-label">or Upload *.womts</span>
             <input id="suite-file-input" type="file" accept=".womts,.js,.txt" />
@@ -113,8 +116,14 @@ export function mountTesterApp(root: HTMLElement): void {
           </div>
         </div>
         <div id="report-list" class="report-list">
-          <div class="empty-state">
-            Paste a MakeCode WoM share link (<code>#project:</code>, <code>#pub:</code>, <code>#import:</code>, or <code>?import=</code>), choose a built-in <code>*.womts</code> suite or upload your own, and click <strong>Start test</strong>.
+          <details id="report-description" class="report-description" hidden>
+            <summary>Task Description</summary>
+            <div id="report-description-body" class="markdown-body"></div>
+          </details>
+          <div id="report-steps" class="report-steps">
+            <div class="empty-state">
+              Paste a MakeCode WoM share link (<code>#project:</code>, <code>#pub:</code>, <code>#import:</code>, or <code>?import=</code>), choose a built-in <code>*.womts</code> suite or upload your own, and click <strong>Start test</strong>.
+            </div>
           </div>
         </div>
       </section>
@@ -131,10 +140,23 @@ export function mountTesterApp(root: HTMLElement): void {
         </div>
       </section>
     </main>
+
+    <div id="descr-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="descr-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="descr-modal-title" class="modal-title">Task Description</h2>
+        </div>
+        <div id="descr-modal-body" class="modal-body markdown-body"></div>
+        <div class="modal-footer">
+          <button id="descr-modal-close-btn" class="btn modal-close-btn" type="button" aria-label="Close description">x</button>
+        </div>
+      </div>
+    </div>
   `;
 
   const urlInput = root.querySelector<HTMLInputElement>("#project-url-input")!;
   const suiteSelect = root.querySelector<HTMLSelectElement>("#suite-select")!;
+  const suiteDescrBtn = root.querySelector<HTMLButtonElement>("#suite-descr-btn")!;
   const suiteFileInput = root.querySelector<HTMLInputElement>("#suite-file-input")!;
   const suiteDropZone = root.querySelector<HTMLLabelElement>("#suite-drop-zone")!;
   const uploadedFileLabel = root.querySelector<HTMLSpanElement>("#uploaded-file-label")!;
@@ -145,14 +167,49 @@ export function mountTesterApp(root: HTMLElement): void {
   const simSubstatus = root.querySelector<HTMLSpanElement>("#sim-substatus")!;
   const errorBanner = root.querySelector<HTMLDivElement>("#error-banner")!;
   const reportSummary = root.querySelector<HTMLDivElement>("#report-summary")!;
-  const reportList = root.querySelector<HTMLDivElement>("#report-list")!;
+  const reportDescription = root.querySelector<HTMLDetailsElement>("#report-description")!;
+  const reportDescriptionBody = root.querySelector<HTMLDivElement>("#report-description-body")!;
+  const reportSteps = root.querySelector<HTMLDivElement>("#report-steps")!;
   const exportJsonBtn = root.querySelector<HTMLButtonElement>("#export-json-btn")!;
   const exportTxtBtn = root.querySelector<HTMLButtonElement>("#export-txt-btn")!;
   const simContainer = root.querySelector<HTMLDivElement>("#sim-container")!;
+  const descrModal = root.querySelector<HTMLDivElement>("#descr-modal")!;
+  const descrModalTitle = root.querySelector<HTMLHeadingElement>("#descr-modal-title")!;
+  const descrModalBody = root.querySelector<HTMLDivElement>("#descr-modal-body")!;
+  const descrModalCloseBtn = root.querySelector<HTMLButtonElement>("#descr-modal-close-btn")!;
 
+  let builtInSuites = new Map<string, BuiltInSuiteEntry>();
+  const descriptionCache = new Map<string, string>();
   let uploadedSuite: { name: string; content: string } | null = null;
   let lastReport: SuiteRunReport | null = null;
   let activeAbort: AbortController | null = null;
+
+  const getActiveBuiltInSuite = (): BuiltInSuiteEntry | null => {
+    if (uploadedSuite) return null;
+    return builtInSuites.get(suiteSelect.value) ?? null;
+  };
+
+  const updateDescrButtonVisibility = () => {
+    const active = getActiveBuiltInSuite();
+    suiteDescrBtn.hidden = !active?.descriptionFile;
+  };
+
+  const fetchDescriptionHtml = async (descriptionFile: string): Promise<string> => {
+    const cached = descriptionCache.get(descriptionFile);
+    if (cached !== undefined) return cached;
+    const resp = await fetch(`${baseUrl}tests/${descriptionFile}`);
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch description (${resp.status})`);
+    }
+    const md = await resp.text();
+    const html = renderMarkdownToHtml(md);
+    descriptionCache.set(descriptionFile, html);
+    return html;
+  };
+
+  const closeDescrModal = () => {
+    descrModal.hidden = true;
+  };
 
   const setError = (msg: string | null) => {
     if (!msg) {
@@ -178,7 +235,7 @@ export function mountTesterApp(root: HTMLElement): void {
       ${skipped ? `<span class="badge badge-skip">${skipped} Skipped</span>` : ""}
     `;
 
-    reportList.innerHTML = steps
+    reportSteps.innerHTML = steps
       .map((step) => {
         const logsHtml = step.logs.length
           ? `<ul class="step-logs">${step.logs.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`
@@ -227,24 +284,60 @@ export function mountTesterApp(root: HTMLElement): void {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as { suites?: BuiltInSuiteEntry[] };
       const suites = data.suites ?? [];
+      builtInSuites = new Map(suites.map((s) => [s.file, s]));
       if (suites.length === 0) {
         suiteSelect.innerHTML = `<option value="">No built-in suites found</option>`;
+        updateDescrButtonVisibility();
         return;
       }
       suiteSelect.innerHTML = suites
         .map((s) => `<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)}</option>`)
         .join("");
+      updateDescrButtonVisibility();
     } catch (err) {
       suiteSelect.innerHTML = `<option value="">Failed to load suites</option>`;
+      updateDescrButtonVisibility();
       setError(`Could not load built-in suite index: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
+
+  suiteSelect.addEventListener("change", () => {
+    updateDescrButtonVisibility();
+  });
+
+  suiteDescrBtn.addEventListener("click", async () => {
+    const active = getActiveBuiltInSuite();
+    if (!active?.descriptionFile) return;
+    setError(null);
+    try {
+      const html = await fetchDescriptionHtml(active.descriptionFile);
+      descrModalTitle.textContent = `${active.name} — Task Description`;
+      descrModalBody.innerHTML = html;
+      descrModal.hidden = false;
+      descrModalCloseBtn.focus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  descrModalCloseBtn.addEventListener("click", closeDescrModal);
+  descrModal.addEventListener("click", (e) => {
+    if (e.target === descrModal) {
+      closeDescrModal();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !descrModal.hidden) {
+      closeDescrModal();
+    }
+  });
 
   const handleUploadedFile = async (file: File) => {
     const content = await file.text();
     uploadedSuite = { name: file.name, content };
     uploadedFileLabel.textContent = `Uploaded: ${file.name}`;
     clearUploadBtn.hidden = false;
+    updateDescrButtonVisibility();
     setError(null);
   };
 
@@ -276,6 +369,7 @@ export function mountTesterApp(root: HTMLElement): void {
     suiteFileInput.value = "";
     uploadedFileLabel.textContent = "or Upload *.womts";
     clearUploadBtn.hidden = true;
+    updateDescrButtonVisibility();
   });
 
   exportJsonBtn.addEventListener("click", () => {
@@ -335,6 +429,22 @@ export function mountTesterApp(root: HTMLElement): void {
     } catch (err) {
       setError(`Test suite syntax error: ${err instanceof Error ? err.message : String(err)}`);
       return;
+    }
+
+    const activeBuiltIn = getActiveBuiltInSuite();
+    if (activeBuiltIn?.descriptionFile) {
+      try {
+        const descHtml = await fetchDescriptionHtml(activeBuiltIn.descriptionFile);
+        reportDescriptionBody.innerHTML = descHtml;
+        reportDescription.open = false;
+        reportDescription.hidden = false;
+      } catch {
+        reportDescription.hidden = true;
+        reportDescriptionBody.innerHTML = "";
+      }
+    } else {
+      reportDescription.hidden = true;
+      reportDescriptionBody.innerHTML = "";
     }
 
     const abortController = new AbortController();
