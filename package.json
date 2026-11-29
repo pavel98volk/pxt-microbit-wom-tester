@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "deploy:gh-pages": "node scripts/deploy-gh-pages.mjs"
   },
   "dependencies": {
     "@babel/parser": "^7.28.0"

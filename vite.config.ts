@@ -110,6 +110,11 @@ function womTestsPlugin(): Plugin {
       const { suites, files } = readBuiltInSuites(testsDir);
       this.emitFile({
         type: "asset",
+        fileName: ".nojekyll",
+        source: "",
+      });
+      this.emitFile({
+        type: "asset",
         fileName: "tests/index.json",
         source: JSON.stringify({ suites }, null, 2),
       });
