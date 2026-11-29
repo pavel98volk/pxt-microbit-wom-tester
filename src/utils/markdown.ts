@@ -1,3 +1,9 @@
+export interface RenderMarkdownOptions {
+  addHeadingIds?: boolean;
+}
+
+const TABLE_SEP_REGEX = /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
@@ -24,13 +30,63 @@ function formatInline(escapedText: string): string {
   });
 }
 
+function splitTableRow(rawLine: string): string[] {
+  let line = rawLine.trim();
+  if (line.startsWith("|")) line = line.slice(1);
+  if (line.endsWith("|")) line = line.slice(0, -1);
+
+  const cells: string[] = [];
+  let current = "";
+  let inCode = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "`") {
+      inCode = !inCode;
+      current += ch;
+    } else if (ch === "|" && !inCode) {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function slugifyHeading(rawText: string, seenIds: Map<string, number>): string {
+  const plain = rawText
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-");
+  const base = plain || "section";
+  const count = seenIds.get(base) ?? 0;
+  seenIds.set(base, count + 1);
+  return count === 0 ? base : `${base}-${count}`;
+}
+
 /**
- * Safely converts a Markdown subset (headings, lists, paragraphs, inline code,
- * fenced code blocks, bold, italic, and rules) into sanitized HTML.
+ * Safely converts a Markdown subset (headings, tables, blockquotes, lists,
+ * paragraphs, inline code, fenced code blocks, bold, italic, and rules) into
+ * sanitized HTML.
  */
-export function renderMarkdownToHtml(markdown: string): string {
+export function renderMarkdownToHtml(
+  markdown: string,
+  options?: RenderMarkdownOptions,
+): string {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
+  const seenHeadingIds = new Map<string, number>();
+
+  const isTableStart = (idx: number): boolean => {
+    if (idx + 1 >= lines.length) return false;
+    return lines[idx].includes("|") && TABLE_SEP_REGEX.test(lines[idx + 1]);
+  };
 
   let i = 0;
   while (i < lines.length) {
@@ -62,12 +118,58 @@ export function renderMarkdownToHtml(markdown: string): string {
       continue;
     }
 
-    // Headings (#, ##, ###)
-    const headingMatch = /^(#{1,3})\s+(.*)$/.exec(trimmed);
+    // Headings (#, ##, ###, ####)
+    const headingMatch = /^(#{1,4})\s+(.*)$/.exec(trimmed);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      out.push(`<h${level}>${formatInline(escapeHtml(headingMatch[2]))}</h${level}>`);
+      const inner = formatInline(escapeHtml(headingMatch[2]));
+      const idAttr =
+        options?.addHeadingIds && (level === 2 || level === 3)
+          ? ` id="${slugifyHeading(headingMatch[2], seenHeadingIds)}"`
+          : "";
+      out.push(`<h${level}${idAttr}>${inner}</h${level}>`);
       i++;
+      continue;
+    }
+
+    // Blockquote
+    if (/^>\s?/.test(trimmed)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        quoteLines.push(formatInline(escapeHtml(lines[i].trim().replace(/^>\s?/, ""))));
+        i++;
+      }
+      out.push(`<blockquote><p>${quoteLines.join("<br />")}</p></blockquote>`);
+      continue;
+    }
+
+    // GFM Table
+    if (isTableStart(i)) {
+      const headers = splitTableRow(lines[i]);
+      i += 2; // skip header + separator
+      const rows: string[][] = [];
+      while (i < lines.length) {
+        const rowTrimmed = lines[i].trim();
+        if (!rowTrimmed || !rowTrimmed.includes("|") || rowTrimmed.startsWith("```")) {
+          break;
+        }
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const theadHtml = `<thead><tr>${headers
+        .map((cell) => `<th>${formatInline(escapeHtml(cell))}</th>`)
+        .join("")}</tr></thead>`;
+      const tbodyHtml = rows.length
+        ? `<tbody>${rows
+            .map(
+              (cells) =>
+                `<tr>${headers
+                  .map((_, colIdx) => `<td>${formatInline(escapeHtml(cells[colIdx] ?? ""))}</td>`)
+                  .join("")}</tr>`,
+            )
+            .join("")}</tbody>`
+        : "";
+      out.push(`<div class="md-table-wrap"><table>${theadHtml}${tbodyHtml}</table></div>`);
       continue;
     }
 
@@ -118,10 +220,12 @@ export function renderMarkdownToHtml(markdown: string): string {
       if (
         !cur ||
         cur.startsWith("```") ||
-        /^#{1,3}\s+/.test(cur) ||
+        /^#{1,4}\s+/.test(cur) ||
+        /^>\s?/.test(cur) ||
         /^[-*]\s+/.test(cur) ||
         /^\d+\.\s+/.test(cur) ||
-        /^(-{3,}|\*{3,})$/.test(cur)
+        /^(-{3,}|\*{3,})$/.test(cur) ||
+        isTableStart(i)
       ) {
         break;
       }

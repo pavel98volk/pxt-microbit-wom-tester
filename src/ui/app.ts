@@ -1,4 +1,3 @@
-import { createCodeAnalyzer } from "../analyzer/index.ts";
 import { mountEditorAndLoadProject, type SimBridgeSession } from "../bridge/editorBridge.ts";
 import {
   compileWomtsSuite,
@@ -13,8 +12,14 @@ import {
   requestGeminiNanoAdvice,
 } from "../utils/geminiNano.ts";
 import { renderMarkdownToHtml } from "../utils/markdown.ts";
-import { buildShareUrl, parseShareParams } from "../utils/shareLink.ts";
+import {
+  buildShareUrl,
+  decodeCustomSuitePayload,
+  encodeCustomSuitePayload,
+  parseShareParams,
+} from "../utils/shareLink.ts";
 import { parseProjectUrl } from "../utils/url.ts";
+import { embedDescriptionInWomts, extractWomtsMetadata } from "../utils/womtsMeta.ts";
 import {
   formatReportAsJson,
   formatReportAsText,
@@ -28,11 +33,25 @@ interface BuiltInSuiteEntry {
   descriptionFile?: string;
 }
 
+interface CustomSuiteEntry {
+  id: string;
+  fileName: string;
+  name: string;
+  content: string;
+  description?: string;
+}
+
+type SelectedSuite =
+  | { kind: "builtin"; entry: BuiltInSuiteEntry }
+  | { kind: "custom"; entry: CustomSuiteEntry };
+
 type RunUiState = "idle" | "running" | "passed" | "failed";
 
 const PLAY_ICON = `<svg class="btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.25 2.5a.75.75 0 0 1 .78.04l8.25 5a.75.75 0 0 1 0 1.28l-8.25 5A.75.75 0 0 1 3.85 13.2V3.14a.75.75 0 0 1 .4-.64Z"/></svg>`;
 const STOP_ICON = `<svg class="btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>`;
 const SHARE_ICON = `<svg class="btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="1.75"/><circle cx="4" cy="8" r="1.75"/><circle cx="12" cy="12.5" r="1.75"/><path d="M5.55 7.1 10.45 4.4M5.55 8.9l4.9 2.7"/></svg>`;
+const UPLOAD_ICON = `<svg class="btn-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3.5M3.5 7.5 8 3l4.5 4.5"/></svg>`;
+const DOWNLOAD_ICON = `<svg class="btn-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v9.5M3.5 8.5 8 13l4.5-4.5"/></svg>`;
 
 function escapeHtml(text: string): string {
   return text
@@ -78,21 +97,28 @@ export function mountTesterApp(root: HTMLElement): void {
   root.innerHTML = `
     <header class="topbar">
       <div class="topbar-title-row">
-        <h1 class="topbar-title">MakeCode micro:bit WoM Tester</h1>
+        <div class="topbar-brand">
+          <h1 class="topbar-title">MakeCode micro:bit WoM Tester</h1>
+          <a id="wiki-link-btn" class="btn btn-small nav-pill-link nav-pill-forward" href="${baseUrl}wiki/">wiki</a>
+        </div>
         <span id="runner-status" class="topbar-status">Idle</span>
       </div>
 
-      <div class="control-group">
+      <div id="suite-drop-zone" class="control-group suite-control-group">
         <label class="control-label" for="suite-select">Test Suite</label>
-        <select id="suite-select" class="select-input">
-          <option value="">Loading built-in suites...</option>
-        </select>
-        <button id="suite-descr-btn" class="btn btn-small" type="button" hidden>info</button>
-        <label id="suite-drop-zone" class="file-upload-label">
-          <span id="uploaded-file-label">or Upload *.womts</span>
+        <div class="suite-select-group">
+          <select id="suite-select" class="select-input">
+            <option value="">Loading built-in suites...</option>
+          </select>
+          <button id="suite-descr-btn" class="btn btn-glued-info" type="button" disabled>info</button>
+        </div>
+        <label id="suite-upload-btn" class="btn btn-icon-only file-upload-btn" title="Upload *.womts" aria-label="Upload *.womts">
+          ${UPLOAD_ICON}
           <input id="suite-file-input" type="file" accept=".womts,.js,.txt" />
         </label>
-        <button id="clear-upload-btn" class="btn btn-small" type="button" hidden>Use built-in</button>
+        <button id="suite-download-btn" class="btn btn-icon-only" type="button" title="Download *.womts" aria-label="Download *.womts" disabled>
+          ${DOWNLOAD_ICON}
+        </button>
       </div>
 
       <div class="control-group">
@@ -206,15 +232,29 @@ export function mountTesterApp(root: HTMLElement): void {
         </div>
       </div>
     </div>
+
+    <div id="conflict-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="conflict-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="conflict-modal-title" class="modal-title">Filename Conflict</h2>
+        </div>
+        <div class="modal-body">
+          <p id="conflict-modal-message"></p>
+        </div>
+        <div class="modal-footer conflict-modal-footer">
+          <button id="conflict-replace-btn" class="btn btn-primary" type="button">Replace</button>
+          <button id="conflict-cancel-btn" class="btn" type="button">Cancel</button>
+        </div>
+      </div>
+    </div>
   `;
 
   const urlInput = root.querySelector<HTMLInputElement>("#project-url-input")!;
   const suiteSelect = root.querySelector<HTMLSelectElement>("#suite-select")!;
   const suiteDescrBtn = root.querySelector<HTMLButtonElement>("#suite-descr-btn")!;
   const suiteFileInput = root.querySelector<HTMLInputElement>("#suite-file-input")!;
-  const suiteDropZone = root.querySelector<HTMLLabelElement>("#suite-drop-zone")!;
-  const uploadedFileLabel = root.querySelector<HTMLSpanElement>("#uploaded-file-label")!;
-  const clearUploadBtn = root.querySelector<HTMLButtonElement>("#clear-upload-btn")!;
+  const suiteDropZone = root.querySelector<HTMLDivElement>("#suite-drop-zone")!;
+  const suiteDownloadBtn = root.querySelector<HTMLButtonElement>("#suite-download-btn")!;
   const shareBtn = root.querySelector<HTMLButtonElement>("#share-btn")!;
   const startBtn = root.querySelector<HTMLButtonElement>("#start-test-btn")!;
   const stopBtn = root.querySelector<HTMLButtonElement>("#stop-test-btn")!;
@@ -245,14 +285,21 @@ export function mountTesterApp(root: HTMLElement): void {
   const aiModal = root.querySelector<HTMLDivElement>("#ai-modal")!;
   const aiModalBody = root.querySelector<HTMLDivElement>("#ai-modal-body")!;
   const aiModalCloseBtn = root.querySelector<HTMLButtonElement>("#ai-modal-close-btn")!;
+  const conflictModal = root.querySelector<HTMLDivElement>("#conflict-modal")!;
+  const conflictModalMessage = root.querySelector<HTMLParagraphElement>("#conflict-modal-message")!;
+  const conflictReplaceBtn = root.querySelector<HTMLButtonElement>("#conflict-replace-btn")!;
+  const conflictCancelBtn = root.querySelector<HTMLButtonElement>("#conflict-cancel-btn")!;
 
   let builtInSuites = new Map<string, BuiltInSuiteEntry>();
+  let builtInsLoaded = false;
+  const customSuites = new Map<string, CustomSuiteEntry>();
   const descriptionCache = new Map<string, { md: string; html: string }>();
-  let uploadedSuite: { name: string; content: string } | null = null;
   let lastReport: SuiteRunReport | null = null;
   let lastRunDescriptionMd: string | null = null;
   let activeAbort: AbortController | null = null;
   let pendingSuiteFromUrl: string | undefined;
+  let shareUpdateSeq = 0;
+  let activeConflictCancel: (() => void) | null = null;
   let aiBtnMode: "hidden" | "download" | "downloading" | "advice" = "hidden";
   let aiPollTimer: number | null = null;
   const stepCardMap = new Map<string, HTMLElement>();
@@ -295,20 +342,68 @@ export function mountTesterApp(root: HTMLElement): void {
     }
   };
 
-  const getActiveBuiltInSuite = (): BuiltInSuiteEntry | null => {
-    if (uploadedSuite) return null;
-    return builtInSuites.get(suiteSelect.value) ?? null;
+  const getSelectedSuite = (): SelectedSuite | null => {
+    const val = suiteSelect.value;
+    if (!val) return null;
+    if (val.startsWith("custom:")) {
+      const entry = customSuites.get(val);
+      return entry ? { kind: "custom", entry } : null;
+    }
+    const builtIn = builtInSuites.get(val);
+    return builtIn ? { kind: "builtin", entry: builtIn } : null;
   };
 
   const updateControlStates = () => {
-    const active = getActiveBuiltInSuite();
+    const selected = getSelectedSuite();
     const hasProject = urlInput.value.trim().length > 0;
-    const hasAnySuite = Boolean(uploadedSuite) || Boolean(suiteSelect.value);
-    const hasShareableSuite = Boolean(active);
+    const hasDescription =
+      selected?.kind === "builtin"
+        ? Boolean(selected.entry.descriptionFile)
+        : selected?.kind === "custom"
+          ? Boolean(selected.entry.description)
+          : false;
 
-    suiteDescrBtn.hidden = !active?.descriptionFile;
-    shareBtn.disabled = !hasProject && !hasShareableSuite;
-    startBtn.disabled = Boolean(activeAbort) || !hasProject || !hasAnySuite;
+    suiteSelect.classList.toggle("is-custom-selected", selected?.kind === "custom");
+    suiteDescrBtn.disabled = !hasDescription;
+    suiteDownloadBtn.disabled = !selected;
+    shareBtn.disabled = !hasProject && !selected;
+    startBtn.disabled = Boolean(activeAbort) || !hasProject || !selected;
+  };
+
+  const rebuildSuiteSelectOptions = (selectedValue?: string) => {
+    const targetValue = selectedValue !== undefined ? selectedValue : suiteSelect.value;
+    const hasBuiltIns = builtInSuites.size > 0;
+    const hasCustoms = customSuites.size > 0;
+
+    if (!builtInsLoaded && !hasCustoms) {
+      suiteSelect.innerHTML = `<option value="">Loading built-in suites...</option>`;
+      updateControlStates();
+      return;
+    }
+
+    const optionsHtml: string[] = [];
+    if (!hasBuiltIns && !hasCustoms) {
+      optionsHtml.push(`<option value="">No built-in suites found</option>`);
+    } else {
+      optionsHtml.push(`<option value="">— Select a test suite —</option>`);
+    }
+
+    for (const s of builtInSuites.values()) {
+      optionsHtml.push(`<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)}</option>`);
+    }
+    for (const c of customSuites.values()) {
+      optionsHtml.push(
+        `<option value="${escapeHtml(c.id)}" class="custom-suite-option">${escapeHtml(c.name)} ↑</option>`,
+      );
+    }
+
+    suiteSelect.innerHTML = optionsHtml.join("");
+    if (targetValue && (builtInSuites.has(targetValue) || customSuites.has(targetValue))) {
+      suiteSelect.value = targetValue;
+    } else {
+      suiteSelect.value = "";
+    }
+    updateControlStates();
   };
 
   const fetchDescription = async (
@@ -338,24 +433,43 @@ export function mountTesterApp(root: HTMLElement): void {
     aiModal.hidden = true;
   };
 
-  const updateShareUrlOutput = () => {
+  const updateShareUrlOutput = async () => {
+    const seq = ++shareUpdateSeq;
     const projectUrl = shareIncludeProject.checked ? urlInput.value.trim() : undefined;
-    const activeBuiltIn = getActiveBuiltInSuite();
-    const suiteFile = shareIncludeSuite.checked && activeBuiltIn ? activeBuiltIn.file : undefined;
+    const selected = getSelectedSuite();
+    const includeSuite = shareIncludeSuite.checked && Boolean(selected);
+
+    let suiteFile: string | undefined;
+    let customSuitePayload: string | undefined;
+
+    if (includeSuite && selected?.kind === "builtin") {
+      suiteFile = selected.entry.file;
+    } else if (includeSuite && selected?.kind === "custom") {
+      shareCopyBtn.disabled = true;
+      shareUrlOutput.value = "Encoding suite...";
+      customSuitePayload = await encodeCustomSuitePayload({
+        fileName: selected.entry.fileName,
+        content: selected.entry.content,
+      });
+      if (seq !== shareUpdateSeq) return;
+    }
+
     const generated = buildShareUrl({
       baseHref: window.location.href,
       projectUrl,
       suiteFile,
+      customSuitePayload,
     });
+    if (seq !== shareUpdateSeq) return;
     shareUrlOutput.value = generated;
-    shareCopyBtn.disabled = !projectUrl && !suiteFile;
+    shareCopyBtn.disabled = !projectUrl && !suiteFile && !customSuitePayload;
     shareCopyBtn.textContent = "Copy link";
   };
 
   const openShareModal = () => {
     const hasProject = urlInput.value.trim().length > 0;
-    const activeBuiltIn = getActiveBuiltInSuite();
-    const hasSuite = Boolean(activeBuiltIn);
+    const selected = getSelectedSuite();
+    const hasSuite = Boolean(selected);
 
     shareIncludeProject.disabled = !hasProject;
     shareIncludeProject.checked = hasProject;
@@ -363,13 +477,15 @@ export function mountTesterApp(root: HTMLElement): void {
 
     shareIncludeSuite.disabled = !hasSuite;
     shareIncludeSuite.checked = hasSuite;
-    shareSuiteNote.textContent = hasSuite
-      ? `(${activeBuiltIn!.name})`
-      : uploadedSuite
-        ? "(custom uploaded files cannot be embedded)"
-        : "(no built-in suite selected)";
+    if (selected?.kind === "builtin") {
+      shareSuiteNote.textContent = `(${selected.entry.name})`;
+    } else if (selected?.kind === "custom") {
+      shareSuiteNote.innerHTML = `(${escapeHtml(selected.entry.name)}) <strong class="share-encoded-badge">(encoded in URL)</strong>`;
+    } else {
+      shareSuiteNote.textContent = "(no test suite selected)";
+    }
 
-    updateShareUrlOutput();
+    void updateShareUrlOutput();
     shareModal.hidden = false;
     shareModalCloseBtn.focus();
   };
@@ -381,23 +497,40 @@ export function mountTesterApp(root: HTMLElement): void {
     const match = exact ?? withExt;
     if (match) {
       suiteSelect.value = match.file;
-      if (uploadedSuite) {
-        uploadedSuite = null;
-        suiteFileInput.value = "";
-        uploadedFileLabel.textContent = "or Upload *.womts";
-        clearUploadBtn.hidden = true;
-      }
       updateControlStates();
     }
   };
 
-  const applyShareParamsFromLocation = (clearMissing: boolean = false) => {
+  const applyShareParamsFromLocation = async (clearMissing: boolean = false) => {
     const parsed = parseShareParams(window.location);
     if (parsed.projectUrl) {
       urlInput.value = parsed.projectUrl;
     } else if (clearMissing) {
       urlInput.value = "";
     }
+
+    if (parsed.customSuitePayload) {
+      pendingSuiteFromUrl = undefined;
+      const decoded = await decodeCustomSuitePayload(parsed.customSuitePayload);
+      if (!decoded) {
+        setError("Could not decode custom test suite from URL.");
+        updateControlStates();
+        return;
+      }
+      const fallbackTitle = decoded.fileName.replace(/\.womts$/i, "");
+      const meta = extractWomtsMetadata(decoded.content, fallbackTitle);
+      const id = `custom:${decoded.fileName}`;
+      customSuites.set(id, {
+        id,
+        fileName: decoded.fileName,
+        name: meta.title,
+        content: decoded.content,
+        description: meta.description,
+      });
+      rebuildSuiteSelectOptions(id);
+      return;
+    }
+
     if (parsed.suiteFile) {
       pendingSuiteFromUrl = parsed.suiteFile;
       selectBuiltInSuiteByParam(parsed.suiteFile);
@@ -510,22 +643,26 @@ export function mountTesterApp(root: HTMLElement): void {
       const data = (await resp.json()) as { suites?: BuiltInSuiteEntry[] };
       const suites = data.suites ?? [];
       builtInSuites = new Map(suites.map((s) => [s.file, s]));
-      if (suites.length === 0) {
-        suiteSelect.innerHTML = `<option value="">No built-in suites found</option>`;
-        updateControlStates();
-        return;
+      builtInsLoaded = true;
+
+      const selectedBefore = suiteSelect.value;
+      const keepCustomId = selectedBefore.startsWith("custom:") ? selectedBefore : undefined;
+      rebuildSuiteSelectOptions(keepCustomId);
+
+      if (!keepCustomId && pendingSuiteFromUrl) {
+        selectBuiltInSuiteByParam(pendingSuiteFromUrl);
       }
-      suiteSelect.innerHTML = [
-        `<option value="">— Select a test suite —</option>`,
-        ...suites.map(
-          (s) => `<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)}</option>`,
-        ),
-      ].join("");
-      selectBuiltInSuiteByParam(pendingSuiteFromUrl);
       updateControlStates();
     } catch (err) {
-      suiteSelect.innerHTML = `<option value="">Failed to load suites</option>`;
-      updateControlStates();
+      builtInsLoaded = true;
+      const selectedBefore = suiteSelect.value;
+      const keepCustomId = selectedBefore.startsWith("custom:") ? selectedBefore : undefined;
+      if (keepCustomId) {
+        rebuildSuiteSelectOptions(keepCustomId);
+      } else {
+        suiteSelect.innerHTML = `<option value="">Failed to load suites</option>`;
+        updateControlStates();
+      }
       setError(`Could not load built-in suite index: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
@@ -538,18 +675,29 @@ export function mountTesterApp(root: HTMLElement): void {
   });
 
   suiteDescrBtn.addEventListener("click", async () => {
-    const active = getActiveBuiltInSuite();
-    if (!active?.descriptionFile) return;
+    const selected = getSelectedSuite();
+    if (!selected) return;
     setError(null);
-    try {
-      const { html } = await fetchDescription(active.descriptionFile);
-      descrModalTitle.textContent = `${active.name} — Task Description`;
-      descrModalBody.innerHTML = html;
-      descrModal.hidden = false;
-      descrModalCloseBtn.focus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+
+    if (selected.kind === "builtin") {
+      if (!selected.entry.descriptionFile) return;
+      try {
+        const { html } = await fetchDescription(selected.entry.descriptionFile);
+        descrModalTitle.textContent = `${selected.entry.name} — Task Description`;
+        descrModalBody.innerHTML = html;
+        descrModal.hidden = false;
+        descrModalCloseBtn.focus();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+      return;
     }
+
+    if (!selected.entry.description) return;
+    descrModalTitle.textContent = `${selected.entry.name} — Task Description`;
+    descrModalBody.innerHTML = renderMarkdownToHtml(selected.entry.description);
+    descrModal.hidden = false;
+    descrModalCloseBtn.focus();
   });
 
   descrModalCloseBtn.addEventListener("click", closeDescrModal);
@@ -560,8 +708,12 @@ export function mountTesterApp(root: HTMLElement): void {
   });
 
   shareBtn.addEventListener("click", openShareModal);
-  shareIncludeProject.addEventListener("change", updateShareUrlOutput);
-  shareIncludeSuite.addEventListener("change", updateShareUrlOutput);
+  shareIncludeProject.addEventListener("change", () => {
+    void updateShareUrlOutput();
+  });
+  shareIncludeSuite.addEventListener("change", () => {
+    void updateShareUrlOutput();
+  });
   shareCopyBtn.addEventListener("click", async () => {
     const text = shareUrlOutput.value;
     if (!text) return;
@@ -672,15 +824,85 @@ export function mountTesterApp(root: HTMLElement): void {
       if (!descrModal.hidden) closeDescrModal();
       if (!shareModal.hidden) closeShareModal();
       if (!aiModal.hidden) closeAiModal();
+      if (!conflictModal.hidden) activeConflictCancel?.();
     }
   });
 
+  const resolveConflictPrompt = (existingName: string): Promise<boolean> => {
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        conflictModal.hidden = true;
+        conflictReplaceBtn.removeEventListener("click", onReplace);
+        conflictCancelBtn.removeEventListener("click", onCancel);
+        conflictModal.removeEventListener("click", onBackdropClick);
+        activeConflictCancel = null;
+      };
+      const finish = (shouldReplace: boolean) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(shouldReplace);
+      };
+      const onReplace = () => finish(true);
+      const onCancel = () => finish(false);
+      const onBackdropClick = (e: MouseEvent) => {
+        if (e.target === conflictModal) finish(false);
+      };
+
+      activeConflictCancel = onCancel;
+      conflictModalMessage.textContent = `Filename conflict. Replace ${existingName} or cancel the upload?`;
+      conflictReplaceBtn.addEventListener("click", onReplace);
+      conflictCancelBtn.addEventListener("click", onCancel);
+      conflictModal.addEventListener("click", onBackdropClick);
+      conflictModal.hidden = false;
+      conflictCancelBtn.focus();
+    });
+  };
+
   const handleUploadedFile = async (file: File) => {
     const content = await file.text();
-    uploadedSuite = { name: file.name, content };
-    uploadedFileLabel.textContent = `Uploaded: ${file.name}`;
-    clearUploadBtn.hidden = false;
-    updateControlStates();
+    suiteFileInput.value = "";
+    const lowerName = file.name.toLowerCase();
+
+    for (const builtIn of builtInSuites.values()) {
+      if (builtIn.file.toLowerCase() === lowerName) {
+        setError(`Filename conflict: "${file.name}" matches a default test suite.`);
+        return;
+      }
+    }
+
+    let conflictingKey: string | null = null;
+    let conflictingEntry: CustomSuiteEntry | null = null;
+    for (const [key, entry] of customSuites.entries()) {
+      if (entry.fileName.toLowerCase() === lowerName) {
+        conflictingKey = key;
+        conflictingEntry = entry;
+        break;
+      }
+    }
+
+    if (conflictingEntry) {
+      const shouldReplace = await resolveConflictPrompt(conflictingEntry.name);
+      if (!shouldReplace) {
+        return;
+      }
+      if (conflictingKey) {
+        customSuites.delete(conflictingKey);
+      }
+    }
+
+    const fallbackTitle = file.name.replace(/\.womts$/i, "");
+    const meta = extractWomtsMetadata(content, fallbackTitle);
+    const id = `custom:${file.name}`;
+    customSuites.set(id, {
+      id,
+      fileName: file.name,
+      name: meta.title,
+      content,
+      description: meta.description,
+    });
+    rebuildSuiteSelectOptions(id);
     setError(null);
   };
 
@@ -707,12 +929,37 @@ export function mountTesterApp(root: HTMLElement): void {
     }
   });
 
-  clearUploadBtn.addEventListener("click", () => {
-    uploadedSuite = null;
-    suiteFileInput.value = "";
-    uploadedFileLabel.textContent = "or Upload *.womts";
-    clearUploadBtn.hidden = true;
-    updateControlStates();
+  suiteDownloadBtn.addEventListener("click", async () => {
+    const selected = getSelectedSuite();
+    if (!selected) return;
+    setError(null);
+
+    if (selected.kind === "custom") {
+      triggerDownload(selected.entry.fileName, selected.entry.content, "text/plain");
+      return;
+    }
+
+    try {
+      const resp = await fetch(`${baseUrl}tests/${encodeURIComponent(selected.entry.file)}`);
+      if (!resp.ok) {
+        throw new Error(`Failed to fetch test suite "${selected.entry.file}" (HTTP ${resp.status})`);
+      }
+      let source = await resp.text();
+      if (
+        extractWomtsMetadata(source, "").description === undefined &&
+        selected.entry.descriptionFile
+      ) {
+        try {
+          const { md } = await fetchDescription(selected.entry.descriptionFile);
+          source = embedDescriptionInWomts(source, md);
+        } catch {
+          // download suite even if description file failed to load
+        }
+      }
+      triggerDownload(selected.entry.file, source, "text/plain");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   });
 
   exportJsonBtn.addEventListener("click", () => {
@@ -746,23 +993,23 @@ export function mountTesterApp(root: HTMLElement): void {
       return;
     }
 
+    const selected = getSelectedSuite();
     let suiteSource = "";
     let suiteName = "";
     try {
-      if (uploadedSuite) {
-        suiteSource = uploadedSuite.content;
-        suiteName = uploadedSuite.name;
+      if (!selected) {
+        throw new Error("Please choose a built-in test suite or upload a *.womts file.");
+      }
+      if (selected.kind === "custom") {
+        suiteSource = selected.entry.content;
+        suiteName = selected.entry.fileName;
       } else {
-        const selectedFile = suiteSelect.value;
-        if (!selectedFile) {
-          throw new Error("Please choose a built-in test suite or upload a *.womts file.");
-        }
-        const resp = await fetch(`${baseUrl}tests/${encodeURIComponent(selectedFile)}`);
+        const resp = await fetch(`${baseUrl}tests/${encodeURIComponent(selected.entry.file)}`);
         if (!resp.ok) {
-          throw new Error(`Failed to fetch test suite "${selectedFile}" (HTTP ${resp.status})`);
+          throw new Error(`Failed to fetch test suite "${selected.entry.file}" (HTTP ${resp.status})`);
         }
         suiteSource = await resp.text();
-        suiteName = selectedFile;
+        suiteName = selected.entry.file;
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -777,10 +1024,14 @@ export function mountTesterApp(root: HTMLElement): void {
       return;
     }
 
-    const activeBuiltIn = getActiveBuiltInSuite();
-    if (activeBuiltIn?.descriptionFile) {
+    if (compiled.description) {
+      lastRunDescriptionMd = compiled.description;
+      reportDescriptionBody.innerHTML = renderMarkdownToHtml(compiled.description);
+      reportDescription.open = false;
+      reportDescription.hidden = false;
+    } else if (selected.kind === "builtin" && selected.entry.descriptionFile) {
       try {
-        const { md, html } = await fetchDescription(activeBuiltIn.descriptionFile);
+        const { md, html } = await fetchDescription(selected.entry.descriptionFile);
         lastRunDescriptionMd = md;
         reportDescriptionBody.innerHTML = html;
         reportDescription.open = false;
@@ -844,6 +1095,7 @@ export function mountTesterApp(root: HTMLElement): void {
 
       runnerStatus.textContent = "Running static program analysis...";
 
+      const { createCodeAnalyzer } = await import("../analyzer/index.ts");
       const code = createCodeAnalyzer(session.projectFiles);
       const report = await executeCompiledSuite({
         compiled,
@@ -939,7 +1191,9 @@ export function mountTesterApp(root: HTMLElement): void {
     }
   });
 
-  applyShareParamsFromLocation(false);
-  window.addEventListener("hashchange", () => applyShareParamsFromLocation(true));
+  void applyShareParamsFromLocation(false);
+  window.addEventListener("hashchange", () => {
+    void applyShareParamsFromLocation(true);
+  });
   void loadBuiltInSuites();
 }

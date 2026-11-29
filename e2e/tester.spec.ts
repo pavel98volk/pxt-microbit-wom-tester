@@ -24,14 +24,18 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     await expect(suiteSelect).toHaveValue("");
     await expect(page.locator("#start-test-btn")).toBeDisabled();
     await expect(page.locator("#share-btn")).toBeDisabled();
-    await expect(page.locator("#suite-descr-btn")).toBeHidden();
+    await expect(page.locator("#suite-descr-btn")).toBeVisible();
+    await expect(page.locator("#suite-descr-btn")).toBeDisabled();
+    await expect(page.locator("#suite-download-btn")).toBeDisabled();
 
-    // Check descr. button & popup for windshield_wipers.womts; Share enables, Start test stays disabled
+    // Check info button & popup for windshield_wipers.womts; Share & Download enable, Start test stays disabled
     await suiteSelect.selectOption("windshield_wipers.womts");
     await expect(page.locator("#share-btn")).toBeEnabled();
+    await expect(page.locator("#suite-download-btn")).toBeEnabled();
     await expect(page.locator("#start-test-btn")).toBeDisabled();
     const descrBtn = page.locator("#suite-descr-btn");
     await expect(descrBtn).toBeVisible();
+    await expect(descrBtn).toBeEnabled();
     await descrBtn.click();
 
     const descrModal = page.locator("#descr-modal");
@@ -148,8 +152,12 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
       mimeType: "text/plain",
       buffer: Buffer.from(customSuiteContent, "utf-8"),
     });
-    await expect(page.locator("#uploaded-file-label")).toContainText("custom_upload.womts");
-    await expect(descrBtn).toBeHidden();
+    await expect(suiteSelect).toHaveValue("custom:custom_upload.womts");
+    await expect(suiteSelect.locator('option[value="custom:custom_upload.womts"]')).toHaveText(
+      "Custom Uploaded Check ↑",
+    );
+    await expect(descrBtn).toBeVisible();
+    await expect(descrBtn).toBeDisabled();
 
     await page.locator("#start-test-btn").click();
     await expect(reportDesc).toBeHidden();
@@ -433,5 +441,179 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     expect(modalOverflow.cardRight).toBeLessThanOrEqual(375);
     await page.locator("#share-modal-close-btn").click();
     await expect(page.locator("#share-modal")).toBeHidden();
+  });
+
+  test("custom .womts dropdown extension, conflict modals, embedded DESCRIPTION download, and URL sharing", async ({ page }) => {
+    const projectUrl = readExampleLink();
+    await page.goto("./");
+
+    const suiteSelect = page.locator("#suite-select");
+    const descrBtn = page.locator("#suite-descr-btn");
+    const downloadBtn = page.locator("#suite-download-btn");
+    const fileInput = page.locator("#suite-file-input");
+
+    await expect(suiteSelect.locator('option[value="windshield_wipers.womts"]')).toHaveCount(1);
+
+    // 1. Download built-in suite -> embeds DESCRIPTION from tests/descriptions/*.md
+    await suiteSelect.selectOption("windshield_wipers.womts");
+    const [builtInDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      downloadBtn.click(),
+    ]);
+    expect(builtInDownload.suggestedFilename()).toBe("windshield_wipers.womts");
+    const downloadedBuiltInPath = await builtInDownload.path();
+    const downloadedBuiltInText = fs.readFileSync(downloadedBuiltInPath!, "utf-8");
+    expect(downloadedBuiltInText).toContain("const DESCRIPTION = `");
+    expect(downloadedBuiltInText).toContain("Task 1 — Basic Wiping");
+
+    // 2. Upload custom suite WITH inline DESCRIPTION -> appended & selected with ↑, info enabled
+    const customV1 = `
+const DESCRIPTION = \`# Custom Task\\nHold **A** to verify.\`;
+suite({ title: "Custom With Info" });
+test("Dummy", async () => {});
+`;
+    await fileInput.setInputFiles({
+      name: "lab_custom.womts",
+      mimeType: "text/plain",
+      buffer: Buffer.from(customV1, "utf-8"),
+    });
+    await expect(suiteSelect).toHaveValue("custom:lab_custom.womts");
+    await expect(suiteSelect.locator('option[value="custom:lab_custom.womts"]')).toHaveText(
+      "Custom With Info ↑",
+    );
+    await expect(suiteSelect).toHaveClass(/is-custom-selected/);
+    await expect(descrBtn).toBeEnabled();
+    await descrBtn.click();
+    await expect(page.locator("#descr-modal")).toBeVisible();
+    await expect(page.locator("#descr-modal-body")).toContainText("Custom Task");
+    await page.locator("#descr-modal-close-btn").click();
+
+    // 3. Conflict with built-in filename -> shows error banner, keeps current selection
+    await fileInput.setInputFiles({
+      name: "example_project.womts",
+      mimeType: "text/plain",
+      buffer: Buffer.from(`suite({ title: "Hijack" });`, "utf-8"),
+    });
+    await expect(page.locator("#error-banner")).toBeVisible();
+    await expect(page.locator("#error-banner")).toContainText("example_project.womts");
+    await expect(suiteSelect).toHaveValue("custom:lab_custom.womts");
+
+    // 4. Re-upload same custom filename -> conflict modal: Cancel keeps v1, Replace installs v2
+    const customV2 = `
+suite({ title: "Custom Replaced" });
+test("Dummy", async () => {});
+`;
+    await fileInput.setInputFiles({
+      name: "lab_custom.womts",
+      mimeType: "text/plain",
+      buffer: Buffer.from(customV2, "utf-8"),
+    });
+    const conflictModal = page.locator("#conflict-modal");
+    await expect(conflictModal).toBeVisible();
+    await expect(page.locator("#conflict-modal-message")).toHaveText(
+      "Filename conflict. Replace Custom With Info or cancel the upload?",
+    );
+    await page.locator("#conflict-cancel-btn").click();
+    await expect(conflictModal).toBeHidden();
+    await expect(suiteSelect.locator('option[value="custom:lab_custom.womts"]')).toHaveText(
+      "Custom With Info ↑",
+    );
+
+    await fileInput.setInputFiles({
+      name: "lab_custom.womts",
+      mimeType: "text/plain",
+      buffer: Buffer.from(customV2, "utf-8"),
+    });
+    await expect(conflictModal).toBeVisible();
+    await page.locator("#conflict-replace-btn").click();
+    await expect(conflictModal).toBeHidden();
+    await expect(suiteSelect.locator('option[value="custom:lab_custom.womts"]')).toHaveText(
+      "Custom Replaced ↑",
+    );
+    await expect(descrBtn).toBeDisabled();
+
+    // Re-upload a suite with description for share test
+    await fileInput.setInputFiles({
+      name: "shared_suite.womts",
+      mimeType: "text/plain",
+      buffer: Buffer.from(customV1, "utf-8"),
+    });
+    await page.locator("#project-url-input").fill(projectUrl);
+
+    // 5. Share modal shows yellow "(encoded in URL)" badge and generates #suiteCode=z:...
+    await page.locator("#share-btn").click();
+    const shareModal = page.locator("#share-modal");
+    await expect(shareModal).toBeVisible();
+    await expect(page.locator("#share-suite-note")).toContainText("Custom With Info");
+    await expect(page.locator("#share-suite-note .share-encoded-badge")).toHaveText("(encoded in URL)");
+    await expect(page.locator("#share-url-output")).toHaveValue(/#suiteCode=z%3A/);
+    const sharedUrl = await page.locator("#share-url-output").inputValue();
+    await page.locator("#share-modal-close-btn").click();
+
+    // 6. Visiting shared URL restores custom suite into dropdown with working info modal, no auto-start
+    await page.goto(sharedUrl);
+    await expect(suiteSelect).toHaveValue("custom:shared_suite.womts");
+    await expect(suiteSelect.locator('option[value="custom:shared_suite.womts"]')).toHaveText(
+      "Custom With Info ↑",
+    );
+    await expect(page.locator("#project-url-input")).toHaveValue(projectUrl);
+    await expect(page.locator("#runner-status")).toHaveText("Idle");
+    await expect(descrBtn).toBeEnabled();
+    await descrBtn.click();
+    await expect(page.locator("#descr-modal-body")).toContainText("Hold A to verify.");
+    await page.locator("#descr-modal-close-btn").click();
+  });
+
+  test("wiki button navigates to /wiki/ with .womts tab, back link, reserved hover arrows, and mobile fit", async ({ page }) => {
+    await page.goto("./");
+
+    const mainFaviconHref = await page.locator('link[rel="icon"]').getAttribute("href");
+    expect(mainFaviconHref).toContain("favicon.svg");
+    const mainFaviconResp = await page.request.get(new URL(mainFaviconHref!, page.url()).toString());
+    expect(mainFaviconResp.status()).toBe(200);
+    expect(await mainFaviconResp.text()).toContain("<svg");
+
+    const wikiLink = page.locator("#wiki-link-btn");
+    await expect(wikiLink).toBeVisible();
+    await expect(wikiLink).toHaveText("wiki");
+
+    const beforeHover = await wikiLink.boundingBox();
+    expect(beforeHover).not.toBeNull();
+    await wikiLink.hover();
+    const afterHover = await wikiLink.boundingBox();
+    expect(afterHover).not.toBeNull();
+    expect(Math.abs(afterHover!.width - beforeHover!.width)).toBeLessThanOrEqual(0.5);
+
+    await wikiLink.click();
+    await expect(page).toHaveURL(/\/wiki\/?$/);
+
+    const wikiFaviconHref = await page.locator('link[rel="icon"]').getAttribute("href");
+    expect(wikiFaviconHref).toContain("favicon.svg");
+    const wikiFaviconResp = await page.request.get(new URL(wikiFaviconHref!, page.url()).toString());
+    expect(wikiFaviconResp.status()).toBe(200);
+    expect(await wikiFaviconResp.text()).toContain("<svg");
+
+    const backLink = page.locator("#wiki-back-btn");
+    await expect(backLink).toBeVisible();
+    await expect(backLink).toHaveText("back");
+
+    const activeTab = page.locator('.wiki-tab[data-tab-id="womts"]');
+    await expect(activeTab).toBeVisible();
+    await expect(activeTab).toHaveText(".womts");
+    await expect(activeTab).toHaveAttribute("aria-selected", "true");
+
+    await expect(page.locator("#wiki-content h1")).toContainText("Test File Syntax");
+    await expect(page.locator("#wiki-content table").first()).toBeVisible();
+    await expect(page.locator("#wiki-content h2[id]").first()).toBeVisible();
+
+    await page.setViewportSize({ width: 375, height: 667 });
+    const mobileOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    expect(mobileOverflow.scrollWidth).toBeLessThanOrEqual(mobileOverflow.innerWidth);
+
+    await backLink.click();
+    await expect(page.locator("#start-test-btn")).toBeVisible();
   });
 });

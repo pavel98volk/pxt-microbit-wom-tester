@@ -42,6 +42,7 @@ export type TestFn = (ctx: TestContext) => void | Promise<void>;
 
 export interface CompiledTestSuite {
   config: SuiteConfig;
+  description?: string;
   analyses: Array<{ name: string; tags: string[]; fn: AnalysisFn }>;
   tests: Array<{ name: string; options: TestOptions; fn: TestFn }>;
   setActiveHooks(logFn: (msg: string) => void, waitHelper: WaitHelper): void;
@@ -173,13 +174,18 @@ export function compileWomtsSuite(
     "expect",
     "assert",
     "log",
-    `"use strict";\n${source}`,
+    `"use strict";\n${source}\nreturn typeof DESCRIPTION === "string" ? DESCRIPTION : undefined;`,
   );
 
-  factory(suite, analysis, test, waitProxy, expect, assert, log);
+  const rawDescription = factory(suite, analysis, test, waitProxy, expect, assert, log);
+  const description =
+    typeof rawDescription === "string" && rawDescription.trim().length > 0
+      ? rawDescription
+      : undefined;
 
   return {
     config,
+    description,
     analyses,
     tests,
     setActiveHooks(logFn: (msg: string) => void, waitHelper: WaitHelper) {

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildShareUrl, parseShareParams } from "../src/utils/shareLink.ts";
+import {
+  buildShareUrl,
+  decodeCustomSuitePayload,
+  encodeCustomSuitePayload,
+  parseShareParams,
+} from "../src/utils/shareLink.ts";
 
 describe("shareLink", () => {
   const BASE = "https://pavel98volk.github.io/pxt-microbit-wom-tester/";
@@ -51,5 +56,44 @@ describe("shareLink", () => {
     });
 
     expect(parseShareParams({ search: "", hash: "#some-anchor" })).toEqual({});
+  });
+
+  it("compresses and round-trips custom .womts suites via suiteCode (including UTF-8)", async () => {
+    const custom = {
+      fileName: "my_custom.womts",
+      content: `
+        const DESCRIPTION = \`# Завдання 1 — Тест\nПеревірте світлодіод\`;
+        suite({ title: "Світлодіод та кнопка" });
+        test("Press A", async ({ sim, expect, wait }) => {
+          await sim.microbit.button("A").click();
+          await wait(200);
+          expect(sim.led.isLit(2, 2)).toBe(true, "Center LED must be lit");
+        });
+      `.repeat(3),
+    };
+
+    const payload = await encodeCustomSuitePayload(custom);
+    expect(payload.startsWith("z:")).toBe(true);
+    expect(payload.length).toBeLessThan(custom.content.length);
+
+    const decoded = await decodeCustomSuitePayload(payload);
+    expect(decoded).toEqual(custom);
+
+    const url = buildShareUrl({
+      baseHref: BASE,
+      projectUrl: SAMPLE_PROJECT,
+      customSuitePayload: payload,
+    });
+    expect(url).toContain("suiteCode=z%3A");
+    expect(url).not.toContain("suite=");
+
+    const parsed = parseShareParams(new URL(url));
+    expect(parsed).toEqual({
+      projectUrl: SAMPLE_PROJECT,
+      customSuitePayload: payload,
+    });
+
+    expect(await decodeCustomSuitePayload("z:not-valid-base64!!!")).toBeNull();
+    expect(await decodeCustomSuitePayload("invalid-prefix")).toBeNull();
   });
 });

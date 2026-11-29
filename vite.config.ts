@@ -171,6 +171,14 @@ function womTestsPlugin(): Plugin {
 export default defineConfig({
   base: BASE_PATH,
   plugins: [womTestsPlugin()],
+  build: {
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, "index.html"),
+        wiki: path.resolve(__dirname, "wiki/index.html"),
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

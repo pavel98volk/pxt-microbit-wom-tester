@@ -1,17 +1,16 @@
 # Test File Syntax & API Reference (`*.womts`)
 
-Tests for `pxt-microbit-wom-tester` use the **`.womts`** (*WoM Test Suite*) file extension and are written as **plain JavaScript**. Built-in suites live in `./tests/*.womts` (selectable directly from the web app's dropdown), and users can also upload any local `*.womts` file.
-
-Using JavaScript inside `.womts` files gives test authors full access to variables, loops, conditionals, helper functions, and `Math.*` computations without learning a bespoke scripting language, while providing a concise, domain-specific testing API for MakeCode micro:bit and World of Modules (WoM).
+Tests use the **`.womts`** (*WoM Test Suite*) format and are plain JavaScript files executed by the tester runner. Built-in suites live in `./tests/*.womts`, and custom suites can be uploaded or shared via URL.
 
 ---
 
 ## 1. File Structure & Globals
 
-A `.womts` file is a plain text JavaScript script executed by the tester runner. The runner injects the following top-level functions and helpers into the test file's scope:
+The runner injects the following top-level symbols into each `.womts` file:
 
 | Symbol | Purpose |
 | :--- | :--- |
+| `DESCRIPTION` | Optional top-level `const DESCRIPTION = \`...\`;` Markdown string describing the task. |
 | `suite(options)` | Optional suite-level configuration (title, default timeouts, polling intervals). |
 | `analysis(name, fn)` | Defines a **Program Analysis** (static code/block structure) test. |
 | `test(name, [options], fn)` | Defines an async **Simulator** test (actions, waits, and state assertions). |
@@ -52,6 +51,19 @@ test("Pressing A and moving 1st rocker up lights 1st RGB red", async ({ sim, exp
 ---
 
 ## 2. Suite & Test Configuration
+
+### Optional Task Description (`DESCRIPTION`)
+You can optionally embed a Markdown task description at the top level of a `.womts` file using a `DESCRIPTION` string variable:
+
+```js
+const DESCRIPTION = `
+# Task 1 — Red Alert
+Press button **A** to turn the 1st RGB LED red.
+`;
+```
+
+- When `DESCRIPTION` is defined in a `.womts` file, the tester enables the **`info`** button next to the suite dropdown, displays the collapsible **Task Description** panel during test runs, and forwards the description to Gemini Nano **AI advice**.
+- Built-in suites in `tests/` omit `DESCRIPTION` and store their descriptions separately in `tests/descriptions/<name>.md`. When downloading a built-in `.womts` via the UI download button (`↓`), its Markdown description is automatically embedded into the downloaded file as `const DESCRIPTION = \`...\`;`.
 
 ### `suite(options)`
 Optional metadata block placed at the top of the file:
@@ -343,7 +355,7 @@ seg.intensity();                           // number 1..8
 seg.digits();                              // [{ char: "S", dot: false, mask: 0x6d }, ...] (length 4)
 ```
 
-> **7-Segment Character Equivalence:** On a 7-segment display, some glyphs share identical segment patterns (e.g., `S` and `5` are both `0x6d`; `O` and `0` are both `0x3f`; `I` and `1` are both `0x06`; `b` is lowercase `0x7c`; `t` is `0x78`). By default, `.shows("Stop")` performs **7-segment-aware case-insensitive matching**, so `"5t0P"` / `"StOP"` / `"5tOP"` all match `"Stop"`. Pass `{ strictChars: true }` to require exact canonical character lookup.
+> **7-Segment Character Equivalence:** On a 7-segment display, some glyphs share segment patterns (`S`/`5` = `0x6d`, `O`/`0` = `0x3f`, `I`/`1` = `0x06`, `b` = `0x7c`, `t` = `0x78`). By default `.shows("Stop")` uses 7-segment-aware case-insensitive matching (matching `"5t0P"` or `"StOP"`). Pass `{ strictChars: true }` for exact lookup.
 
 ### 6.5 Servo Module (`sim.module("servo", n)` / `sim.module("servo:270", n)`)
 
@@ -511,68 +523,18 @@ If `failMsg` is omitted, the runner generates a default diagnostic message (e.g.
 
 ---
 
-## 9. Using Math, Loops & Custom Logic (Full Example: `smart_barrier.womts`)
+## 9. Loops & Math Example
 
-Because every `.womts` file is standard JavaScript, math-driven assertions (proportional control, potentiometer-to-servo mapping, counter increments, color mixing, sound checks) are natural to write:
+Because `.womts` files are standard JavaScript, loops and formulas work directly inside tests:
 
 ```js
-suite({
-  title: "Smart Barrier & Counter Assignment",
-  defaultTimeoutMs: 8000,
-});
-
-// 1. Static Program Analysis
-analysis("No variable is changed before set", ({ code, expect }) => {
-  expect(code.findChangeBeforeSet()).toEqual([], "Initialize every variable with 'set' before using 'change by'");
-});
-
-analysis("TM1650 is turned on before showing numbers", ({ code, expect }) => {
-  expect(code.isCalledBefore("TM1650.on", [
-    "TM1650.showNumber",
-    "TM1650.showSring",
-    "TM1650.digit",
-    "TM1650.showHex",
-    "TM1650.showRunging",
-    "TM1650.showDpAt",
-  ])).toBe(true, "Call TM1650 'turn on' block before writing to the 7-segment display");
-});
-
-// 2. Dynamic Simulator Tests
-test("Required hardware modules spawn on start", async ({ sim, expect, wait }) => {
-  await wait(400);
-  expect(sim.hasModule("tm1650", 1)).toBe(true, "TM1650 display must be initialized on start");
-  expect(sim.hasModule("rgb", 1)).toBe(true, "RGB LED module must be initialized on start");
-  expect(sim.hasModule("servo:270", 1)).toBe(true, "A 270° servo must be initialized on start");
-  expect(sim.hasModule("color", 1)).toBe(true, "Color recognition sensor must be used on start");
-});
-
-test("Red circle triggers alarm sound, red RGB, and 'Stop' on display", async ({ sim, expect, wait }) => {
-  const color = sim.module("color", 1);
-  const rgb   = sim.module("rgb", 1);
-  const seg   = sim.module("tm1650", 1);
-
-  color.show("red");
-  await wait(250);
-
-  expect(rgb.isColor("red")).toBe(true, "1st RGB diode should turn red when red circle is shown");
-  expect(seg.shows("Stop")).toBe(true, "TM1650 display should show 'Stop' (case-insensitive)");
-  expect(sim.led.isLit(2, 2)).toBe(true, "Center pixel (2,2) on internal LED matrix should be lit");
-
-  // Verify sound plays at least once over the next 1000ms (checked every 100ms)
-  const alarmPlayed = await sim.sound.playedDuring(1000, { intervalMs: 100 });
-  expect(alarmPlayed).toBe(true, "Alarm sound must play at least once within 1s of seeing red");
-
-  color.clear();
-});
-
 test("Potentiometer maps linearly to 270° servo angle", async ({ sim, expect, wait }) => {
   const pot   = sim.module("potentiometer", 1);
   const servo = sim.module("servo:270", 1);
 
   for (const potVal of [0, 256, 512, 768, 1023]) {
     pot.setValue(potVal);
-    await wait(500); // allow servo rotation animation to settle
-
+    await wait(500);
     const expectedDeg = Math.round((potVal / 1023) * 270);
     expect(servo.angle()).toBeCloseTo(
       expectedDeg,
@@ -587,12 +549,12 @@ test("Second external button increments TM1650 counter by 1 each click", async (
   const btn2 = sim.module("button", 2);
 
   const before = seg.number();
-  expect(before).not.toBe(null, "TM1650 must display a numeric counter before pressing button #2");
+  expect(before).not.toBe(null, "TM1650 must display a numeric counter first");
 
   for (let i = 1; i <= 3; i++) {
     await btn2.click(120);
     await wait(150);
-    expect(seg.number()).toBe(before + i, `After pressing 2nd button ${i} time(s), display should show ${before + i}`);
+    expect(seg.number()).toBe(before + i, `Expected ${before + i} after ${i} click(s)`);
   }
 });
 ```

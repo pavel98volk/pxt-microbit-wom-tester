@@ -76,6 +76,7 @@ describe(".womts suite compiler & runner", () => {
     const content = fs.readFileSync(suitePath, "utf-8");
     const compiled = compileWomtsSuite(content);
     expect(compiled.config.title).toBe("Склоочисники");
+    expect(compiled.description).toBeUndefined();
     expect(compiled.analyses).toHaveLength(2);
     expect(compiled.analyses[0].tags).toEqual(["Code Quality"]);
     expect(compiled.analyses[1].tags).toEqual(["Task 4"]);
@@ -84,5 +85,22 @@ describe(".womts suite compiler & runner", () => {
     expect(compiled.tests[1].options.tags).toEqual(["Task 2"]);
     expect(compiled.tests[3].options.tags).toEqual(["Task 3"]);
     expect(compiled.tests[7].options.tags).toEqual(["Task 4"]);
+  });
+
+  it("extracts optional DESCRIPTION string variable into compiled.description", () => {
+    const withDesc = `
+      const DESCRIPTION = \`# Demo Task\\nCheck **LED**\`;
+      suite({ title: "Described Suite" });
+      test("T1", async () => {});
+    `;
+    const compiled = compileWomtsSuite(withDesc);
+    expect(compiled.config.title).toBe("Described Suite");
+    expect(compiled.description).toBe("# Demo Task\nCheck **LED**");
+
+    const blankDesc = `
+      const DESCRIPTION = "   ";
+      suite({ title: "Blank Desc" });
+    `;
+    expect(compileWomtsSuite(blankDesc).description).toBeUndefined();
   });
 });

@@ -26,4 +26,30 @@ describe("renderMarkdownToHtml", () => {
     const html = renderMarkdownToHtml("**[FAIL] Test:**\nDid you check it?");
     expect(html).toContain("<p><strong>[FAIL] Test:</strong><br />Did you check it?</p>");
   });
+
+  it("renders GFM tables (preserving pipes in inline code), blockquotes, h4, and optional heading IDs", () => {
+    const md = [
+      "## Section One",
+      "#### Sub Detail",
+      "> Note with **bold** and `code`.",
+      "",
+      "| Name | Type | Notes |",
+      "| :--- | :--- | :--- |",
+      "| `a` | `\"x\" \\| \"y\"` | Works |",
+      "",
+      "## Section One",
+    ].join("\n");
+
+    const defaultHtml = renderMarkdownToHtml(md);
+    expect(defaultHtml).toContain("<h2>Section One</h2>");
+    expect(defaultHtml).not.toContain('id="section-one"');
+    expect(defaultHtml).toContain("<h4>Sub Detail</h4>");
+    expect(defaultHtml).toContain("<blockquote><p>Note with <strong>bold</strong> and <code>code</code>.</p></blockquote>");
+    expect(defaultHtml).toContain('<div class="md-table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Notes</th></tr></thead>');
+    expect(defaultHtml).toContain("<td><code>&quot;x&quot; \\| &quot;y&quot;</code></td>");
+
+    const withIds = renderMarkdownToHtml(md, { addHeadingIds: true });
+    expect(withIds).toContain('<h2 id="section-one">Section One</h2>');
+    expect(withIds).toContain('<h2 id="section-one-1">Section One</h2>');
+  });
 });
