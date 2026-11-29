@@ -45,8 +45,23 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     await page.locator("#project-url-input").fill(projectUrl);
     await suiteSelect.selectOption("example_project.womts");
     await expect(descrBtn).toBeVisible();
+    await expect(descrBtn).toHaveText("info");
+    await expect(page.locator("#app")).toHaveAttribute("data-run-state", "idle");
 
-    await page.locator("#start-test-btn").click();
+    const startBtn = page.locator("#start-test-btn");
+    const stopBtn = page.locator("#stop-test-btn");
+    const startBox = await startBtn.boundingBox();
+    expect(startBox).not.toBeNull();
+
+    await startBtn.click();
+
+    await expect(startBtn).toBeHidden();
+    await expect(stopBtn).toBeVisible();
+    await expect(page.locator("#app")).toHaveAttribute("data-run-state", "running");
+    const stopBox = await stopBtn.boundingBox();
+    expect(stopBox).not.toBeNull();
+    expect(Math.abs(stopBox!.width - startBox!.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(stopBox!.height - startBox!.height)).toBeLessThanOrEqual(1);
 
     // Description appears minimized above test results and can be maximized
     const reportDesc = page.locator("#report-description");
@@ -60,6 +75,9 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     await expect(page.locator("#runner-status")).toHaveText(/^Done:\s+5\/6 passed/, {
       timeout: 55_000,
     });
+    await expect(page.locator("#app")).toHaveAttribute("data-run-state", "failed");
+    await expect(stopBtn).toBeHidden();
+    await expect(startBtn).toBeVisible();
 
     // Verify individual step outcomes
     await expect(page.locator('[data-step-id="analysis-0"] .badge')).toHaveText("PASS");
@@ -138,6 +156,7 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     await expect(page.locator("#runner-status")).toHaveText(/^Done:\s+2\/2 passed/, {
       timeout: 55_000,
     });
+    await expect(page.locator("#app")).toHaveAttribute("data-run-state", "passed");
 
     // Confirm sentinel record survived and no extra temporary headers remain
     const remainingIds = await page.evaluate(async () => {
@@ -364,5 +383,55 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
 
     await page.locator("#ai-modal-close-btn").click();
     await expect(aiModal).toBeHidden();
+  });
+
+  test("mobile layout (375x667) stacks report above simulator with zero horizontal overflow", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto("./");
+
+    const suiteSelect = page.locator("#suite-select");
+    await expect(suiteSelect.locator('option[value="windshield_wipers.womts"]')).toHaveCount(1);
+    await suiteSelect.selectOption("windshield_wipers.womts");
+
+    await expect(page.locator("#suite-descr-btn")).toHaveText("info");
+    await expect(page.locator(".start-row #share-btn")).toBeVisible();
+    await expect(page.locator(".start-row #start-test-btn")).toBeVisible();
+
+    const layoutMetrics = await page.evaluate(() => {
+      const docEl = document.documentElement;
+      const reportRect = document.querySelector(".report-pane")!.getBoundingClientRect();
+      const simPaneRect = document.querySelector(".sim-pane")!.getBoundingClientRect();
+      const simContainerRect = document.querySelector(".sim-container")!.getBoundingClientRect();
+      const startRect = document.querySelector("#start-test-btn")!.getBoundingClientRect();
+      const shareRect = document.querySelector("#share-btn")!.getBoundingClientRect();
+      return {
+        scrollWidth: docEl.scrollWidth,
+        innerWidth: window.innerWidth,
+        reportTop: reportRect.top,
+        reportHeight: reportRect.height,
+        simPaneTop: simPaneRect.top,
+        simContainerHeight: simContainerRect.height,
+        startHeight: startRect.height,
+        shareHeight: shareRect.height,
+      };
+    });
+
+    expect(layoutMetrics.scrollWidth).toBeLessThanOrEqual(layoutMetrics.innerWidth);
+    expect(layoutMetrics.reportHeight).toBeGreaterThanOrEqual(120);
+    expect(layoutMetrics.reportTop).toBeLessThan(layoutMetrics.simPaneTop);
+    expect(layoutMetrics.simContainerHeight).toBeGreaterThanOrEqual(300);
+    expect(Math.abs(layoutMetrics.shareHeight - layoutMetrics.startHeight)).toBeLessThanOrEqual(1);
+
+    await page.locator("#share-btn").click();
+    await expect(page.locator("#share-modal")).toBeVisible();
+    const modalOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      cardRight: document.querySelector("#share-modal .modal-card")!.getBoundingClientRect().right,
+    }));
+    expect(modalOverflow.scrollWidth).toBeLessThanOrEqual(modalOverflow.innerWidth);
+    expect(modalOverflow.cardRight).toBeLessThanOrEqual(375);
+    await page.locator("#share-modal-close-btn").click();
+    await expect(page.locator("#share-modal")).toBeHidden();
   });
 });

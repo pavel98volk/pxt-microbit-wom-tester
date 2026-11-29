@@ -28,6 +28,12 @@ interface BuiltInSuiteEntry {
   descriptionFile?: string;
 }
 
+type RunUiState = "idle" | "running" | "passed" | "failed";
+
+const PLAY_ICON = `<svg class="btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.25 2.5a.75.75 0 0 1 .78.04l8.25 5a.75.75 0 0 1 0 1.28l-8.25 5A.75.75 0 0 1 3.85 13.2V3.14a.75.75 0 0 1 .4-.64Z"/></svg>`;
+const STOP_ICON = `<svg class="btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>`;
+const SHARE_ICON = `<svg class="btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="1.75"/><circle cx="4" cy="8" r="1.75"/><circle cx="12" cy="12.5" r="1.75"/><path d="M5.55 7.1 10.45 4.4M5.55 8.9l4.9 2.7"/></svg>`;
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -76,22 +82,17 @@ export function mountTesterApp(root: HTMLElement): void {
         <span id="runner-status" class="topbar-status">Idle</span>
       </div>
 
-      <div class="controls-grid">
-        <div class="control-group">
-          <label class="control-label" for="suite-select">Test Suite</label>
-          <select id="suite-select" class="select-input">
-            <option value="">Loading built-in suites...</option>
-          </select>
-          <button id="suite-descr-btn" class="btn btn-small" type="button" hidden>descr.</button>
-          <label id="suite-drop-zone" class="file-upload-label">
-            <span id="uploaded-file-label">or Upload *.womts</span>
-            <input id="suite-file-input" type="file" accept=".womts,.js,.txt" />
-          </label>
-          <button id="clear-upload-btn" class="btn btn-small" type="button" hidden>Use built-in</button>
-        </div>
-        <div class="control-group">
-          <button id="share-btn" class="btn" type="button" disabled>Share</button>
-        </div>
+      <div class="control-group">
+        <label class="control-label" for="suite-select">Test Suite</label>
+        <select id="suite-select" class="select-input">
+          <option value="">Loading built-in suites...</option>
+        </select>
+        <button id="suite-descr-btn" class="btn btn-small" type="button" hidden>info</button>
+        <label id="suite-drop-zone" class="file-upload-label">
+          <span id="uploaded-file-label">or Upload *.womts</span>
+          <input id="suite-file-input" type="file" accept=".womts,.js,.txt" />
+        </label>
+        <button id="clear-upload-btn" class="btn btn-small" type="button" hidden>Use built-in</button>
       </div>
 
       <div class="control-group">
@@ -106,8 +107,9 @@ export function mountTesterApp(root: HTMLElement): void {
       </div>
 
       <div class="start-row">
-        <button id="start-test-btn" class="btn btn-primary" type="button" disabled>Start test</button>
-        <button id="stop-test-btn" class="btn btn-danger" type="button" hidden>Stop</button>
+        <button id="start-test-btn" class="btn btn-primary btn-run-toggle" type="button" disabled>${PLAY_ICON}<span>Start test</span></button>
+        <button id="stop-test-btn" class="btn btn-danger btn-run-toggle" type="button" hidden>${STOP_ICON}<span>Stop</span></button>
+        <button id="share-btn" class="btn btn-action" type="button" disabled>${SHARE_ICON}<span>Share</span></button>
       </div>
 
       <div id="error-banner" class="error-banner" role="alert"></div>
@@ -253,6 +255,13 @@ export function mountTesterApp(root: HTMLElement): void {
   let pendingSuiteFromUrl: string | undefined;
   let aiBtnMode: "hidden" | "download" | "downloading" | "advice" = "hidden";
   let aiPollTimer: number | null = null;
+  const stepCardMap = new Map<string, HTMLElement>();
+
+  const setRunState = (state: RunUiState) => {
+    document.documentElement.dataset.runState = state;
+    root.dataset.runState = state;
+  };
+  setRunState("idle");
 
   const stopAiPoll = () => {
     if (aiPollTimer !== null) {
@@ -406,7 +415,7 @@ export function mountTesterApp(root: HTMLElement): void {
     }
   };
 
-  const renderSteps = (steps: StepResult[], suiteTitle?: string) => {
+  const renderSummary = (steps: StepResult[], suiteTitle?: string) => {
     const passed = steps.filter((s) => s.status === "passed").length;
     const failed = steps.filter((s) => s.status === "failed").length;
     const running = steps.filter((s) => s.status === "running").length;
@@ -419,48 +428,79 @@ export function mountTesterApp(root: HTMLElement): void {
       ${running ? `<span class="badge badge-run">${running} Running</span>` : ""}
       ${skipped ? `<span class="badge badge-skip">${skipped} Skipped</span>` : ""}
     `;
+  };
 
-    reportSteps.innerHTML = steps
-      .map((step) => {
-        const logsHtml = step.logs.length
-          ? `<ul class="step-logs">${step.logs.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`
-          : "";
+  const renderStepCardInnerHtml = (step: StepResult): string => {
+    const logsHtml = step.logs.length
+      ? `<ul class="step-logs">${step.logs.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`
+      : "";
 
-        let failHtml = "";
-        if (step.status === "failed" && (step.customFailMsg || step.errorMessage)) {
-          const reasonBlock = step.customFailMsg
-            ? `<div class="step-fail-reason">${escapeHtml(step.customFailMsg)}</div>`
-            : "";
-          const errBlock = step.errorMessage
-            ? `<div>${escapeHtml(step.errorMessage)}</div>`
-            : "";
-          const stackBlock = step.stack
-            ? `<details class="step-stack-details"><summary>Stack trace</summary><pre>${escapeHtml(step.stack)}</pre></details>`
-            : "";
-          failHtml = `<div class="step-fail-callout">${reasonBlock}${errBlock}${stackBlock}</div>`;
-        }
+    let failHtml = "";
+    if (step.status === "failed" && (step.customFailMsg || step.errorMessage)) {
+      const reasonBlock = step.customFailMsg
+        ? `<div class="step-fail-reason">${escapeHtml(step.customFailMsg)}</div>`
+        : "";
+      const errBlock = step.errorMessage
+        ? `<div>${escapeHtml(step.errorMessage)}</div>`
+        : "";
+      const stackBlock = step.stack
+        ? `<details class="step-stack-details"><summary>Stack trace</summary><pre>${escapeHtml(step.stack)}</pre></details>`
+        : "";
+      failHtml = `<div class="step-fail-callout">${reasonBlock}${errBlock}${stackBlock}</div>`;
+    }
 
-        const tagsHtml = (step.tags ?? [])
-          .map((tag) => `<span class="step-tag">${escapeHtml(tag)}</span>`)
-          .join("");
-
-        return `
-          <article class="step-card status-${step.status}" data-step-id="${escapeHtml(step.id)}">
-            <div class="step-card-header">
-              <div class="step-title-wrap">
-                <span class="badge ${statusBadgeClass(step.status)}">${statusBadgeText(step.status)}</span>
-                <span class="step-kind">${step.kind === "analysis" ? "Static" : "Sim"}</span>
-                ${tagsHtml}
-                <span class="step-name">${escapeHtml(step.name)}</span>
-              </div>
-              <span class="step-duration">${step.durationMs}ms</span>
-            </div>
-            ${logsHtml}
-            ${failHtml}
-          </article>
-        `;
-      })
+    const tagsHtml = (step.tags ?? [])
+      .map((tag) => `<span class="step-tag">${escapeHtml(tag)}</span>`)
       .join("");
+    const durationText =
+      step.status === "pending" || step.status === "running" ? "" : `${step.durationMs}ms`;
+
+    return `
+      <div class="step-card-header">
+        <div class="step-title-wrap">
+          <span class="badge ${statusBadgeClass(step.status)}">${statusBadgeText(step.status)}</span>
+          <span class="step-kind">${step.kind === "analysis" ? "Static" : "Sim"}</span>
+          ${tagsHtml}
+          <span class="step-name">${escapeHtml(step.name)}</span>
+        </div>
+        ${durationText ? `<span class="step-duration">${durationText}</span>` : ""}
+      </div>
+      ${logsHtml}
+      ${failHtml}
+    `;
+  };
+
+  const initStepCards = (steps: StepResult[], suiteTitle?: string) => {
+    renderSummary(steps, suiteTitle);
+    stepCardMap.clear();
+    const fragment = document.createDocumentFragment();
+    for (const step of steps) {
+      const card = document.createElement("article");
+      card.className = `step-card status-${step.status}`;
+      card.dataset.stepId = step.id;
+      card.innerHTML = renderStepCardInnerHtml(step);
+      stepCardMap.set(step.id, card);
+      fragment.appendChild(card);
+    }
+    reportSteps.replaceChildren(fragment);
+  };
+
+  const patchStepCard = (step: StepResult) => {
+    const card = stepCardMap.get(step.id);
+    if (!card) return;
+    card.className = `step-card status-${step.status}`;
+    card.innerHTML = renderStepCardInnerHtml(step);
+  };
+
+  const syncStepCards = (steps: StepResult[], suiteTitle?: string) => {
+    renderSummary(steps, suiteTitle);
+    if (steps.length !== stepCardMap.size || steps.some((s) => !stepCardMap.has(s.id))) {
+      initStepCards(steps, suiteTitle);
+      return;
+    }
+    for (const step of steps) {
+      patchStepCard(step);
+    }
   };
 
   const loadBuiltInSuites = async () => {
@@ -574,6 +614,16 @@ export function mountTesterApp(root: HTMLElement): void {
     aiAdviceBtn.disabled = true;
     aiModalCloseBtn.focus();
 
+    let pendingAiPartial: string | null = null;
+    let aiRafId: number | null = null;
+    const cancelPendingAiRender = () => {
+      if (aiRafId !== null) {
+        window.cancelAnimationFrame(aiRafId);
+        aiRafId = null;
+      }
+      pendingAiPartial = null;
+    };
+
     try {
       const allPassed = lastReport.summary.failed === 0 && lastReport.summary.total > 0;
       const reply = await requestGeminiNanoAdvice(
@@ -584,14 +634,25 @@ export function mountTesterApp(root: HTMLElement): void {
         },
         undefined,
         (partial) => {
-          aiModalBody.innerHTML = renderMarkdownToHtml(partial);
+          pendingAiPartial = partial;
+          if (aiRafId === null) {
+            aiRafId = window.requestAnimationFrame(() => {
+              aiRafId = null;
+              if (pendingAiPartial !== null) {
+                aiModalBody.innerHTML = renderMarkdownToHtml(pendingAiPartial);
+                pendingAiPartial = null;
+              }
+            });
+          }
         },
       );
+      cancelPendingAiRender();
       const renderedReply = renderMarkdownToHtml(reply);
       aiModalBody.innerHTML = allPassed
         ? renderedReply
         : `${renderedReply}<p class="ai-restart-note">You might want to restart the test to exclude false negative errors.</p>`;
     } catch (err) {
+      cancelPendingAiRender();
       aiModalBody.innerHTML = `<p class="ai-error">${escapeHtml(err instanceof Error ? err.message : String(err))}</p>`;
     } finally {
       if (aiBtnMode === "advice") {
@@ -737,8 +798,14 @@ export function mountTesterApp(root: HTMLElement): void {
 
     const abortController = new AbortController();
     activeAbort = abortController;
+    const hadStartFocus = document.activeElement === startBtn;
     startBtn.disabled = true;
+    startBtn.hidden = true;
     stopBtn.hidden = false;
+    if (hadStartFocus) {
+      stopBtn.focus();
+    }
+    setRunState("running");
     runnerStatus.textContent = "Booting simulator...";
     simSubstatus.textContent = "Loading project...";
 
@@ -762,7 +829,7 @@ export function mountTesterApp(root: HTMLElement): void {
         logs: [],
       })),
     ];
-    renderSteps(initialSteps, compiled.config.title);
+    initStepCards(initialSteps, compiled.config.title);
 
     let session: SimBridgeSession | null = null;
     try {
@@ -772,7 +839,6 @@ export function mountTesterApp(root: HTMLElement): void {
         signal: abortController.signal,
         onStatus: (msg) => {
           runnerStatus.textContent = msg;
-          simSubstatus.textContent = msg;
         },
       });
 
@@ -787,26 +853,33 @@ export function mountTesterApp(root: HTMLElement): void {
         signal: abortController.signal,
         beforeSimTests: async () => {
           runnerStatus.textContent = "Switching to simulator view...";
+          simSubstatus.textContent = "Switching to simulator...";
           await session!.ensureSimViewAndReady({
             onStatus: (msg) => {
               runnerStatus.textContent = msg;
-              simSubstatus.textContent = msg;
             },
           });
           simSubstatus.textContent = "Simulator running";
           runnerStatus.textContent = "Running simulator tests...";
         },
         callbacks: {
-          onStepStart: (_step, all) => renderSteps(all, compiled.config.title),
+          onStepStart: (step, all) => {
+            renderSummary(all, compiled.config.title);
+            patchStepCard(step);
+          },
           onStepLog: (_step, _msg) => {},
-          onStepFinish: (_step, all) => renderSteps(all, compiled.config.title),
+          onStepFinish: (step, all) => {
+            renderSummary(all, compiled.config.title);
+            patchStepCard(step);
+          },
         },
       });
 
       lastReport = report;
       exportJsonBtn.disabled = false;
       exportTxtBtn.disabled = false;
-      renderSteps(report.results, compiled.config.title);
+      syncStepCards(report.results, compiled.config.title);
+      setRunState(report.summary.failed === 0 && report.summary.total > 0 ? "passed" : "failed");
       runnerStatus.textContent = `Done: ${report.summary.passed}/${report.summary.total} passed (${report.totalDurationMs}ms)`;
 
       const availability = await getGeminiNanoAvailability();
@@ -837,8 +910,10 @@ export function mountTesterApp(root: HTMLElement): void {
       }
     } catch (err) {
       if (err instanceof TestAbortedError || abortController.signal.aborted) {
+        setRunState("idle");
         runnerStatus.textContent = "Aborted";
       } else {
+        setRunState("failed");
         setError(err instanceof Error ? err.message : String(err));
         runnerStatus.textContent = "Error";
       }
@@ -853,9 +928,14 @@ export function mountTesterApp(root: HTMLElement): void {
           // ignore cleanup errors
         }
       }
+      const hadStopFocus = document.activeElement === stopBtn;
       activeAbort = null;
       stopBtn.hidden = true;
+      startBtn.hidden = false;
       updateControlStates();
+      if (hadStopFocus && !startBtn.disabled) {
+        startBtn.focus();
+      }
     }
   });
 
