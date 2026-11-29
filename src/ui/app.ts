@@ -66,26 +66,8 @@ export function mountTesterApp(root: HTMLElement): void {
   root.innerHTML = `
     <header class="topbar">
       <div class="topbar-title-row">
-        <h1 class="topbar-title">MakeCode micro:bit WoM Automated Tester</h1>
+        <h1 class="topbar-title">MakeCode micro:bit WoM Tester</h1>
         <span id="runner-status" class="topbar-status">Idle</span>
-      </div>
-
-      <div class="controls-grid">
-        <div class="control-group">
-          <label class="control-label" for="project-url-input">Project Link</label>
-          <input
-            id="project-url-input"
-            class="text-input"
-            type="url"
-            placeholder="https://pavel98volk.github.io/pxt-microbit-wom-sim/#project:..."
-            spellcheck="false"
-          />
-        </div>
-        <div class="control-group">
-          <button id="share-btn" class="btn" type="button">Share</button>
-          <button id="start-test-btn" class="btn btn-primary" type="button">Start test</button>
-          <button id="stop-test-btn" class="btn btn-danger" type="button" hidden>Stop</button>
-        </div>
       </div>
 
       <div class="controls-grid">
@@ -101,6 +83,25 @@ export function mountTesterApp(root: HTMLElement): void {
           </label>
           <button id="clear-upload-btn" class="btn btn-small" type="button" hidden>Use built-in</button>
         </div>
+        <div class="control-group">
+          <button id="share-btn" class="btn" type="button" disabled>Share</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <label class="control-label" for="project-url-input">Project Link</label>
+        <input
+          id="project-url-input"
+          class="text-input"
+          type="url"
+          placeholder="https://pavel98volk.github.io/pxt-microbit-wom-sim/#project:..."
+          spellcheck="false"
+        />
+      </div>
+
+      <div class="start-row">
+        <button id="start-test-btn" class="btn btn-primary" type="button" disabled>Start test</button>
+        <button id="stop-test-btn" class="btn btn-danger" type="button" hidden>Stop</button>
       </div>
 
       <div id="error-banner" class="error-banner" role="alert"></div>
@@ -229,9 +230,15 @@ export function mountTesterApp(root: HTMLElement): void {
     return builtInSuites.get(suiteSelect.value) ?? null;
   };
 
-  const updateDescrButtonVisibility = () => {
+  const updateControlStates = () => {
     const active = getActiveBuiltInSuite();
+    const hasProject = urlInput.value.trim().length > 0;
+    const hasAnySuite = Boolean(uploadedSuite) || Boolean(suiteSelect.value);
+    const hasShareableSuite = Boolean(active);
+
     suiteDescrBtn.hidden = !active?.descriptionFile;
+    shareBtn.disabled = !hasProject && !hasShareableSuite;
+    startBtn.disabled = Boolean(activeAbort) || !hasProject || !hasAnySuite;
   };
 
   const fetchDescriptionHtml = async (descriptionFile: string): Promise<string> => {
@@ -304,7 +311,7 @@ export function mountTesterApp(root: HTMLElement): void {
         uploadedFileLabel.textContent = "or Upload *.womts";
         clearUploadBtn.hidden = true;
       }
-      updateDescrButtonVisibility();
+      updateControlStates();
     }
   };
 
@@ -319,6 +326,7 @@ export function mountTesterApp(root: HTMLElement): void {
       pendingSuiteFromUrl = parsed.suiteFile;
       selectBuiltInSuiteByParam(parsed.suiteFile);
     }
+    updateControlStates();
   };
 
   const setError = (msg: string | null) => {
@@ -397,23 +405,29 @@ export function mountTesterApp(root: HTMLElement): void {
       builtInSuites = new Map(suites.map((s) => [s.file, s]));
       if (suites.length === 0) {
         suiteSelect.innerHTML = `<option value="">No built-in suites found</option>`;
-        updateDescrButtonVisibility();
+        updateControlStates();
         return;
       }
-      suiteSelect.innerHTML = suites
-        .map((s) => `<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)}</option>`)
-        .join("");
+      suiteSelect.innerHTML = [
+        `<option value="">— Select a test suite —</option>`,
+        ...suites.map(
+          (s) => `<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)}</option>`,
+        ),
+      ].join("");
       selectBuiltInSuiteByParam(pendingSuiteFromUrl);
-      updateDescrButtonVisibility();
+      updateControlStates();
     } catch (err) {
       suiteSelect.innerHTML = `<option value="">Failed to load suites</option>`;
-      updateDescrButtonVisibility();
+      updateControlStates();
       setError(`Could not load built-in suite index: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
+  urlInput.addEventListener("input", updateControlStates);
+  urlInput.addEventListener("change", updateControlStates);
+
   suiteSelect.addEventListener("change", () => {
-    updateDescrButtonVisibility();
+    updateControlStates();
   });
 
   suiteDescrBtn.addEventListener("click", async () => {
@@ -476,7 +490,7 @@ export function mountTesterApp(root: HTMLElement): void {
     uploadedSuite = { name: file.name, content };
     uploadedFileLabel.textContent = `Uploaded: ${file.name}`;
     clearUploadBtn.hidden = false;
-    updateDescrButtonVisibility();
+    updateControlStates();
     setError(null);
   };
 
@@ -508,7 +522,7 @@ export function mountTesterApp(root: HTMLElement): void {
     suiteFileInput.value = "";
     uploadedFileLabel.textContent = "or Upload *.womts";
     clearUploadBtn.hidden = true;
-    updateDescrButtonVisibility();
+    updateControlStates();
   });
 
   exportJsonBtn.addEventListener("click", () => {
@@ -678,8 +692,8 @@ export function mountTesterApp(root: HTMLElement): void {
         }
       }
       activeAbort = null;
-      startBtn.disabled = false;
       stopBtn.hidden = true;
+      updateControlStates();
     }
   });
 

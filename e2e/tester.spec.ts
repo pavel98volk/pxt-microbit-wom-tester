@@ -17,13 +17,19 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     const projectUrl = readExampleLink();
     await page.goto("./");
 
-    // Verify built-in suites loaded in dropdown
+    // Verify built-in suites loaded in dropdown with none selected by default
     const suiteSelect = page.locator("#suite-select");
     await expect(suiteSelect.locator('option[value="example_project.womts"]')).toHaveCount(1);
     await expect(suiteSelect.locator('option[value="windshield_wipers.womts"]')).toHaveCount(1);
+    await expect(suiteSelect).toHaveValue("");
+    await expect(page.locator("#start-test-btn")).toBeDisabled();
+    await expect(page.locator("#share-btn")).toBeDisabled();
+    await expect(page.locator("#suite-descr-btn")).toBeHidden();
 
-    // Check descr. button & popup for windshield_wipers.womts
+    // Check descr. button & popup for windshield_wipers.womts; Share enables, Start test stays disabled
     await suiteSelect.selectOption("windshield_wipers.womts");
+    await expect(page.locator("#share-btn")).toBeEnabled();
+    await expect(page.locator("#start-test-btn")).toBeDisabled();
     const descrBtn = page.locator("#suite-descr-btn");
     await expect(descrBtn).toBeVisible();
     await descrBtn.click();
@@ -241,12 +247,16 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     await expect(page.locator("#project-url-input")).toHaveValue(projectUrl);
     await expect(suiteSelect).toHaveValue("windshield_wipers.womts");
     await expect(page.locator("#suite-descr-btn")).toBeVisible();
+    await expect(page.locator("#start-test-btn")).toBeEnabled();
+    await expect(page.locator("#share-btn")).toBeEnabled();
     await expect(page.locator("#runner-status")).toHaveText("Idle");
 
-    // 4. Navigating to suite-only share URL selects suite and leaves project input empty
+    // 4. Navigating to suite-only share URL selects suite, leaves project input empty, and keeps Start test disabled
     await page.goto(suiteOnlyUrl);
     await expect(page.locator("#project-url-input")).toHaveValue("");
     await expect(suiteSelect).toHaveValue("windshield_wipers.womts");
+    await expect(page.locator("#start-test-btn")).toBeDisabled();
+    await expect(page.locator("#share-btn")).toBeEnabled();
     await expect(page.locator("#runner-status")).toHaveText("Idle");
   });
 });

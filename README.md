@@ -1,4 +1,4 @@
-# MakeCode micro:bit WoM Automated Tester
+# MakeCode micro:bit WoM Tester
 
 A purely client-side web app hosted on GitHub Pages at **`https://pavel98volk.github.io/pxt-microbit-wom-tester/`** that analyzes and tests student/user projects created in **`https://pavel98volk.github.io/pxt-microbit-wom-sim/`**—with no backend server required.
 

@@ -603,6 +603,13 @@ body {
   margin-top: 4px;
 }
 
+.start-row {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+
 @media (max-width: 960px) {
   .workspace {
     grid-template-columns: 1fr;
