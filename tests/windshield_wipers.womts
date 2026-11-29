@@ -1,0 +1,337 @@
+suite({
+  title: "Склоочисники",
+  defaultTimeoutMs: 15000,
+  startupWaitMs: 500,
+  resetBeforeEach: false,
+});
+
+const TM1650_WRITE_METHODS = [
+  "TM1650.showNumber",
+  "TM1650.showSring",
+  "TM1650.digit",
+  "TM1650.showHex",
+  "TM1650.showRunging",
+  "TM1650.showDpAt",
+];
+
+let initialDisplayNumber = null;
+let baselinePeriodMs = null;
+let rememberedDisplayNumber = null;
+let rememberedFastPeriodMs = null;
+
+async function waitForWipers(sim) {
+  const s1 = await sim.waitForModule("servo:360", 1, {
+    timeoutMs: 2500,
+    message: "Expected 1st 360° wiper servo to be spawned",
+  });
+  const s2 = await sim.waitForModule("servo:360", 2, {
+    timeoutMs: 2500,
+    message: "Expected 2nd 360° wiper servo to be spawned",
+  });
+  return [s1, s2];
+}
+
+async function assertServosMoving(servos, wait, expect, windowMs, contextLabel) {
+  const start = Date.now();
+  const trackers = servos.map((s) => {
+    const initial = s.angle();
+    return {
+      minAngle: initial,
+      maxAngle: initial,
+      lastMovedAt: start,
+      refAngle: initial,
+      maxStaticMs: 0,
+    };
+  });
+
+  await wait.until(
+    () => {
+      const now = Date.now();
+      for (let i = 0; i < servos.length; i++) {
+        const angle = servos[i].angle();
+        const t = trackers[i];
+        t.minAngle = Math.min(t.minAngle, angle);
+        t.maxAngle = Math.max(t.maxAngle, angle);
+        if (Math.abs(angle - t.refAngle) > 1.5) {
+          t.refAngle = angle;
+          t.lastMovedAt = now;
+        } else {
+          t.maxStaticMs = Math.max(t.maxStaticMs, now - t.lastMovedAt);
+        }
+      }
+      return now - start >= windowMs;
+    },
+    { timeoutMs: windowMs + 1000, intervalMs: 50 },
+  );
+
+  for (let i = 0; i < trackers.length; i++) {
+    const t = trackers[i];
+    const span = t.maxAngle - t.minAngle;
+    expect(t.maxStaticMs).toBeLessThan(
+      2500,
+      `${contextLabel}: Wiper servo #${i + 1} stayed stationary for ${t.maxStaticMs}ms (>= 2500ms)`,
+    );
+    expect(span).toBeGreaterThanOrEqual(
+      30,
+      `${contextLabel}: Wiper servo #${i + 1} did not sweep a full wiper arc (range ${span.toFixed(1)}°)`,
+    );
+  }
+}
+
+async function assertServosStoppedAt90(servos, wait, holdMs, contextLabel) {
+  let holdStart = null;
+  await wait.until(
+    () => {
+      const now = Date.now();
+      const allAt90 = servos.every((s) => Math.abs(s.angle() - 90) <= 4);
+      if (allAt90) {
+        if (holdStart === null) {
+          holdStart = now;
+        }
+        return now - holdStart >= holdMs;
+      }
+      holdStart = null;
+      return false;
+    },
+    {
+      timeoutMs: 4500 + holdMs,
+      intervalMs: 50,
+      message: `${contextLabel}: Expected both 360° wiper servos to stop at 90° (±4°) and remain stationary for ${holdMs}ms`,
+    },
+  );
+}
+
+async function measureWipePeriodMs(wiper, wait, expect, log, label) {
+  // Let any in-flight previous speed pause finish before sampling the new cadence
+  await wait(600);
+
+  const zeroHits = [];
+  let armed = true;
+  const start = Date.now();
+  const maxSampleMs = 12000;
+
+  await wait.until(
+    () => {
+      const now = Date.now();
+      const angle = wiper.angle();
+      const nearZero = Math.abs(angle) <= 3 || Math.abs(angle - 360) <= 3;
+      const awayFromZero = angle >= 15 && angle <= 345;
+
+      if (nearZero && armed) {
+        zeroHits.push(now);
+        armed = false;
+      } else if (awayFromZero) {
+        armed = true;
+      }
+
+      if (zeroHits.length >= 3) {
+        return true;
+      }
+      return now - start >= maxSampleMs && zeroHits.length >= 2;
+    },
+    {
+      timeoutMs: maxSampleMs + 1000,
+      intervalMs: 10,
+      message: `${label}: Expected wiper servo #1 to reach 0° at least twice to measure wipe frequency`,
+    },
+  );
+
+  expect(zeroHits.length).toBeGreaterThanOrEqual(
+    2,
+    `${label}: Need at least two 0° visits to compute wipe period`,
+  );
+
+  const intervalsMs = [];
+  for (let i = 1; i < zeroHits.length; i++) {
+    intervalsMs.push(zeroHits[i] - zeroHits[i - 1]);
+  }
+  const avgPeriodMs = intervalsMs.reduce((a, b) => a + b, 0) / intervalsMs.length;
+  const wipesPerMin = (60_000 / avgPeriodMs).toFixed(1);
+
+  log(`${label}: ${zeroHits.length} visits at 0°; intervals=${intervalsMs.join("ms, ")}ms; avg=${Math.round(avgPeriodMs)}ms (~${wipesPerMin} wipes/min)`);
+  expect(avgPeriodMs).toBeGreaterThan(50, `${label}: Wipe period must be a positive realistic duration`);
+  return avgPeriodMs;
+}
+
+// Static checks
+analysis("Variables are initialized before 'change by'", { tags: ["Code Quality"] }, ({ code, expect }) => {
+  expect(code.findChangeBeforeSet()).toEqual(
+    [],
+    "Every variable must be initialized with 'set' before using 'change by'",
+  );
+});
+
+analysis("TM1650 display is turned on before showing data (if used)", { tags: ["Task 4"] }, ({ code, expect, log }) => {
+  const usesDisplayWrite = TM1650_WRITE_METHODS.some((m) => code.hasCall(m));
+  if (!usesDisplayWrite) {
+    log("TM1650 write blocks not used in project; skipping TM1650.on() order check.");
+    return;
+  }
+  expect(code.isCalledBefore("TM1650.on", TM1650_WRITE_METHODS)).toBe(
+    true,
+    "Call TM1650 'turn on display' before writing numbers or text to the 7-segment display",
+  );
+});
+
+// Task 1: Make wipers wipe
+test("Two 360° wiper servos exist and actively wipe", { tags: ["Task 1"] }, async ({ sim, expect, wait }) => {
+  await sim.microbit.button("A").click();
+  const wipers = await waitForWipers(sim);
+  await assertServosMoving(wipers, wait, expect, 2600, "Task 1 Wiping");
+});
+
+// Task 2: Manual controls (Buttons A and B)
+test("Pressing B stops both wipers in position 90° for 2.5s", { tags: ["Task 2"] }, async ({ sim, wait }) => {
+  await sim.microbit.button("B").click();
+  const wipers = await waitForWipers(sim);
+  await assertServosStoppedAt90(wipers, wait, 2500, "Button B");
+});
+
+test("Pressing A resumes wiping on both 360° servos", { tags: ["Task 2"] }, async ({ sim, expect, wait }) => {
+  await sim.microbit.button("A").click();
+  const wipers = await waitForWipers(sim);
+  await assertServosMoving(wipers, wait, expect, 2600, "Button A resume");
+});
+
+// Task 3: Automatic mode (logo switch + DHT11 humidity checks)
+test("Pressing logo enters auto mode and spawns DHT11 sensor", { tags: ["Task 3"] }, async ({ sim, expect }) => {
+  await sim.microbit.logo.click();
+  const dht = await sim.waitForModule("dht11", 1, {
+    timeoutMs: 2500,
+    message: "Expected DHT11 humidity/temperature sensor to appear in auto mode after logo press",
+  });
+  expect(Boolean(dht)).toBe(true);
+});
+
+test("Setting DHT11 humidity above 90% starts wiper servos moving", { tags: ["Task 3"] }, async ({ sim, expect, wait }) => {
+  const dht = await sim.waitForModule("dht11", 1, {
+    timeoutMs: 2000,
+    message: "Expected DHT11 sensor #1 to be present in auto mode",
+  });
+  const wipers = await waitForWipers(sim);
+
+  dht.setHumidity(95);
+  await assertServosMoving(wipers, wait, expect, 2600, "Humidity 95%");
+});
+
+test("Setting DHT11 humidity below 90% stops wiper servos at 90° for 2.5s", { tags: ["Task 3"] }, async ({ sim, wait }) => {
+  const dht = await sim.waitForModule("dht11", 1, {
+    timeoutMs: 2000,
+    message: "Expected DHT11 sensor #1 to be present in auto mode",
+  });
+  const wipers = await waitForWipers(sim);
+
+  dht.setHumidity(40);
+  await assertServosStoppedAt90(wipers, wait, 2500, "Humidity 40%");
+});
+
+test("Pressing logo returns to manual mode where A starts and B stops wipers", { tags: ["Task 3"] }, async ({ sim, expect, wait }) => {
+  await sim.microbit.logo.click();
+  await wait(200);
+  const wipers = await waitForWipers(sim);
+
+  await sim.microbit.button("A").click();
+  await assertServosMoving(wipers, wait, expect, 2600, "Manual mode Button A");
+
+  await sim.microbit.button("B").click();
+  await assertServosStoppedAt90(wipers, wait, 2500, "Manual mode Button B");
+});
+
+// Task 4: Speeds, TM1650 speed output & rocker control
+test("TM1650 shows initial speed and 10ms sampling measures baseline wipe period", { tags: ["Task 4"], timeoutMs: 20000 }, async ({ sim, expect, wait, log }) => {
+  expect(sim.hasModule("tm1650", 1)).toBe(true, "Expected TM1650 7-segment display module #1 to exist");
+  const seg = sim.module("tm1650", 1);
+
+  const num = seg.number();
+  expect(num).not.toBe(null, "TM1650 display must show a numeric speed");
+  initialDisplayNumber = num;
+
+  await sim.microbit.button("A").click();
+  const [wiper1] = await waitForWipers(sim);
+  baselinePeriodMs = await measureWipePeriodMs(wiper1, wait, expect, log, `Baseline speed=${num}`);
+});
+
+test("Moving rocker up for 400ms increases TM1650 speed (<= 2) and speeds up wiping", { tags: ["Task 4"], timeoutMs: 20000 }, async ({ sim, expect, wait, log }) => {
+  expect(initialDisplayNumber).not.toBe(null, "Baseline TM1650 speed must be measured first");
+  expect(baselinePeriodMs).not.toBe(null, "Baseline wipe period must be measured first");
+  expect(sim.hasModule("rocker", 1)).toBe(true, "Expected rocker/joystick module #1 to exist");
+
+  const seg = sim.module("tm1650", 1);
+  const rocker = sim.module("rocker", 1);
+  const [wiper1] = await waitForWipers(sim);
+
+  await rocker.hold("up", 400);
+  await wait(150);
+
+  const afterUp = seg.number();
+  expect(afterUp).not.toBe(null, "TM1650 display must still show a number after moving rocker up");
+  expect(afterUp).toBeGreaterThan(
+    initialDisplayNumber,
+    `Expected TM1650 speed after rocker up (${afterUp}) to be higher than ${initialDisplayNumber}`,
+  );
+  expect(afterUp).toBeLessThanOrEqual(
+    2,
+    `Expected TM1650 speed after rocker up (${afterUp}) not to exceed 2`,
+  );
+
+  const periodAfterUp = await measureWipePeriodMs(wiper1, wait, expect, log, `Speed=${afterUp} after rocker up`);
+  expect(periodAfterUp).toBeLessThan(
+    baselinePeriodMs * 0.85,
+    `Expected faster wiping at speed ${afterUp} (${Math.round(periodAfterUp)}ms < 85% of ${Math.round(baselinePeriodMs)}ms)`,
+  );
+
+  rememberedDisplayNumber = afterUp;
+  rememberedFastPeriodMs = periodAfterUp;
+});
+
+test("Pulling rocker down for 400ms decreases TM1650 speed (>= 0) and slows down wiping", { tags: ["Task 4"], timeoutMs: 20000 }, async ({ sim, expect, wait, log }) => {
+  expect(rememberedDisplayNumber).not.toBe(null, "Previous rocker-up test must have remembered TM1650 speed");
+  expect(rememberedFastPeriodMs).not.toBe(null, "Previous rocker-up test must have measured wipe period");
+
+  const seg = sim.module("tm1650", 1);
+  const rocker = sim.module("rocker", 1);
+  const [wiper1] = await waitForWipers(sim);
+
+  await rocker.hold("down", 400);
+  await wait(150);
+
+  const afterDown = seg.number();
+  expect(afterDown).not.toBe(null, "TM1650 display must show a number after pulling rocker down");
+  expect(afterDown).toBeLessThan(
+    rememberedDisplayNumber,
+    `Expected TM1650 speed after rocker down (${afterDown}) to be lower than ${rememberedDisplayNumber}`,
+  );
+  expect(afterDown).toBeGreaterThanOrEqual(
+    0,
+    `Expected TM1650 speed after rocker down (${afterDown}) not to go below 0`,
+  );
+
+  const periodAfterDown = await measureWipePeriodMs(wiper1, wait, expect, log, `Speed=${afterDown} after rocker down`);
+  expect(periodAfterDown).toBeGreaterThan(
+    rememberedFastPeriodMs * 1.15,
+    `Expected slower wiping at speed ${afterDown} (${Math.round(periodAfterDown)}ms > 115% of ${Math.round(rememberedFastPeriodMs)}ms)`,
+  );
+});
+
+test("Repeated rocker up/down keeps TM1650 speed clamped within [0, 2]", { tags: ["Task 4"], timeoutMs: 15000 }, async ({ sim, expect, wait, log }) => {
+  const seg = sim.module("tm1650", 1);
+  const rocker = sim.module("rocker", 1);
+
+  for (let i = 0; i < 2; i++) {
+    await rocker.hold("up", 400);
+    await wait(250);
+  }
+  const maxVal = seg.number();
+  expect(maxVal).not.toBe(null);
+  expect(maxVal).toBeLessThanOrEqual(2, `Speed should clamp at <= 2 (got ${maxVal})`);
+
+  for (let i = 0; i < 3; i++) {
+    await rocker.hold("down", 400);
+    await wait(250);
+  }
+  const minVal = seg.number();
+  expect(minVal).not.toBe(null);
+  expect(minVal).toBeGreaterThanOrEqual(0, `Speed should clamp at >= 0 (got ${minVal})`);
+
+  log(`Clamping verified: upper=${maxVal}, lower=${minVal}`);
+});

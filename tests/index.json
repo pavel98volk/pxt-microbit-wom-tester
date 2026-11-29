@@ -1,12 +1,12 @@
 {
   "suites": [
     {
-      "file": "example_project_passing.womts",
-      "name": "Example Project (All Passing Checks)"
-    },
-    {
       "file": "example_project.womts",
       "name": "Example Project (with failing potentiometer test)"
+    },
+    {
+      "file": "windshield_wipers.womts",
+      "name": "Склоочисники"
     }
   ]
 }
