@@ -1,5 +1,5 @@
 import { createCodeAnalyzer } from "../analyzer/index.ts";
-import { mountEditorAndBootSim, type SimBridgeSession } from "../bridge/editorBridge.ts";
+import { mountEditorAndLoadProject, type SimBridgeSession } from "../bridge/editorBridge.ts";
 import {
   compileWomtsSuite,
   executeCompiledSuite,
@@ -361,7 +361,7 @@ export function mountTesterApp(root: HTMLElement): void {
 
     let session: SimBridgeSession | null = null;
     try {
-      session = await mountEditorAndBootSim({
+      session = await mountEditorAndLoadProject({
         container: simContainer,
         parsedUrl,
         signal: abortController.signal,
@@ -371,8 +371,7 @@ export function mountTesterApp(root: HTMLElement): void {
         },
       });
 
-      simSubstatus.textContent = "Simulator running";
-      runnerStatus.textContent = "Running tests...";
+      runnerStatus.textContent = "Running static program analysis...";
 
       const code = createCodeAnalyzer(session.projectFiles);
       const report = await executeCompiledSuite({
@@ -381,6 +380,17 @@ export function mountTesterApp(root: HTMLElement): void {
         code,
         session,
         signal: abortController.signal,
+        beforeSimTests: async () => {
+          runnerStatus.textContent = "Switching to simulator view...";
+          await session!.ensureSimViewAndReady({
+            onStatus: (msg) => {
+              runnerStatus.textContent = msg;
+              simSubstatus.textContent = msg;
+            },
+          });
+          simSubstatus.textContent = "Simulator running";
+          runnerStatus.textContent = "Running simulator tests...";
+        },
         callbacks: {
           onStepStart: (_step, all) => renderSteps(all, compiled.config.title),
           onStepLog: (_step, _msg) => {},

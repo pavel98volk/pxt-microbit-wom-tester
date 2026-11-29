@@ -128,4 +128,43 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     expect(remainingIds).toContain("sentinel-user-project");
     expect(remainingIds).toHaveLength(1);
   });
+
+  test("runs analysis first, auto-switches to Simulator view on narrow viewport, and passes simulator tests", async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 680 });
+    const projectUrl = readExampleLink();
+    await page.goto("./");
+
+    await page.locator("#project-url-input").fill(projectUrl);
+    await page.locator("#suite-select").selectOption("example_project.womts");
+    await page.locator("#start-test-btn").click();
+
+    await expect(page.locator("#runner-status")).toHaveText(/^Done:\s+5\/6 passed/, {
+      timeout: 55_000,
+    });
+
+    await expect(page.locator('[data-step-id="analysis-0"] .badge')).toHaveText("PASS");
+    await expect(page.locator('[data-step-id="test-0"] .badge')).toHaveText("PASS");
+    await expect(page.locator('[data-step-id="test-1"] .badge')).toHaveText("PASS");
+    await expect(page.locator('[data-step-id="test-2"] .badge')).toHaveText("PASS");
+    await expect(page.locator('[data-step-id="test-3"] .badge')).toHaveText("PASS");
+    await expect(page.locator('[data-step-id="test-4"] .badge')).toHaveText("FAIL");
+
+    // Verify editor switched into visible Simulator view inside the narrow iframe
+    const innerState = await page.evaluate(() => {
+      const editorFrame = document.querySelector<HTMLIFrameElement>("#editor-frame");
+      const editorDoc = editorFrame?.contentDocument;
+      const root = editorDoc?.querySelector("#root");
+      const simFrame = editorDoc?.querySelector<HTMLIFrameElement>('iframe[src*="simulator.html"]');
+      const rect = simFrame?.getBoundingClientRect();
+      return {
+        hasSimView: Boolean(root?.classList.contains("simView") || root?.classList.contains("fullscreensim")),
+        simWidth: rect ? Math.round(rect.width) : 0,
+        simHeight: rect ? Math.round(rect.height) : 0,
+      };
+    });
+
+    expect(innerState.hasSimView).toBe(true);
+    expect(innerState.simWidth).toBeGreaterThan(200);
+    expect(innerState.simHeight).toBeGreaterThan(200);
+  });
 });

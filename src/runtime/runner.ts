@@ -196,9 +196,10 @@ export async function executeCompiledSuite(params: {
   code: CodeAnalyzer;
   session: SimBridgeSession | null;
   signal?: AbortSignal;
+  beforeSimTests?: () => Promise<void>;
   callbacks?: RunSuiteCallbacks;
 }): Promise<SuiteRunReport> {
-  const { compiled, projectUrl, code, session, signal, callbacks } = params;
+  const { compiled, projectUrl, code, session, signal, beforeSimTests, callbacks } = params;
   const startedAt = new Date();
   const runStartMs = performance.now();
 
@@ -269,9 +270,14 @@ export async function executeCompiledSuite(params: {
     }
   }
 
-  // Optional initial startup settle wait before first simulator test
-  if (compiled.tests.length > 0 && compiled.config.startupWaitMs > 0 && session) {
-    await sleep(compiled.config.startupWaitMs, signal);
+  // Switch to visible simulator view if needed and wait for initial settle before dynamic tests
+  if (compiled.tests.length > 0 && !signal?.aborted) {
+    if (beforeSimTests) {
+      await beforeSimTests();
+    }
+    if (compiled.config.startupWaitMs > 0 && session) {
+      await sleep(compiled.config.startupWaitMs, signal);
+    }
   }
 
   // Phase 4: Dynamic Simulator tests

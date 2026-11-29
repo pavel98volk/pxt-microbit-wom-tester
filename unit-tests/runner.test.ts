@@ -36,4 +36,36 @@ describe(".womts suite compiler & runner", () => {
     expect(report.results[1].status).toBe("failed");
     expect(report.results[1].customFailMsg).toBe("Must be true in static check");
   });
+
+  it("runs all analysis steps before beforeSimTests() and before simulator tests", async () => {
+    const order: string[] = [];
+    const script = `
+      suite({ title: "Order Check", startupWaitMs: 0 });
+      analysis("A1", () => { orderMark("analysis:A1"); });
+      test("T1", () => { orderMark("test:T1"); });
+    `;
+    const compiled = compileWomtsSuite(script);
+    compiled.analyses[0].fn = () => { order.push("analysis:A1"); };
+    compiled.tests[0].fn = () => { order.push("test:T1"); };
+
+    const code = createCodeAnalyzer({ mainTs: "", blocksXml: "", pxtJson: {} });
+    const fakeSession = {
+      getSimWin: () => ({}) as Window,
+      getBoard: () => ({}),
+      getModuleManager: () => ({}),
+      onReset: () => {},
+    } as any;
+
+    await executeCompiledSuite({
+      compiled,
+      projectUrl: "https://pavel98volk.github.io/pxt-microbit-wom-sim/#project:test",
+      code,
+      session: fakeSession,
+      beforeSimTests: async () => {
+        order.push("beforeSimTests");
+      },
+    });
+
+    expect(order).toEqual(["analysis:A1", "beforeSimTests", "test:T1"]);
+  });
 });

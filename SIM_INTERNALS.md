@@ -22,9 +22,10 @@ Mount the target URL (with a cache-busting query param before `#`, e.g., `?_run=
 - Variable blocks: `type="variables_set"` and `type="variables_change"` (variable name in `<field name="VAR">`).
 - Ignore blocks with `disabled="true"` and top-level floating blocks that are not hat/event roots when checking reachable execution paths.
 
-### 1.3 Simulator Boot & Reset (`sim.reset()`)
+### 1.3 Simulator Boot, View Switching & Reset (`sim.reset()`)
 - Nested simulator iframe: `editorWin.document.querySelector<HTMLIFrameElement>('iframe[src*="simulator.html"]')`.
-- Ready condition: `simWin.pxsim?.runtime?.running === true`, `simWin.pxsim?.board()`, and `simWin.pxsim?.visuals?.WomModuleManager?.getActive()`.
+- **Sandbox / narrow-viewport view switching:** When MakeCode boots embedded in an `<iframe>` (`pxt.shell.isSandboxMode()`), `#root` starts in `miniSim sandbox` mode with `simulator.html` collapsed (`0×0`) until the top-bar `.sim-menuitem` ("Show Simulator") is clicked (adding `.simView` to `#root` via `openSimView()`). **Trap:** clicking `.sim-menuitem` a second time after `.simView` / `.active` is set calls `startStopSimulator()` and stops the simulator—always guard against clicking it when already active. (In non-sandbox narrow mode, click `#miniSimOverlay` to enter `fullscreensim`, or `#computertogglesim` / `.expand-button` with `"Show"` in `title`.)
+- Ready condition: `simulator.html` has visible non-zero dimensions (`width >= 180 && height >= 150`), `simWin.pxsim?.runtime?.running === true`, `simWin.pxsim?.board()`, and `simWin.pxsim?.visuals?.WomModuleManager?.getActive()`.
 - **Clean restart (`sim.reset()`):** Trigger `editorWin.postMessage({ type: "simulator", command: "restart" }, "*")` (or click `.sim-toolbar .restart-button` in `editorWin.document`), then wait until `simWin.pxsim.board()` is a **new** `DalBoard` instance with `runtime.running === true`, re-attach runtime spies, and wait `startupWaitMs`.
 
 ---
