@@ -2,11 +2,13 @@
   "suites": [
     {
       "file": "example_project.womts",
-      "name": "Example Project (with failing potentiometer test)"
+      "name": "Example Project (with failing potentiometer test)",
+      "descriptionFile": "descriptions/example_project.md"
     },
     {
       "file": "windshield_wipers.womts",
-      "name": "Склоочисники"
+      "name": "Склоочисники",
+      "descriptionFile": "descriptions/windshield_wipers.md"
     }
   ]
 }
