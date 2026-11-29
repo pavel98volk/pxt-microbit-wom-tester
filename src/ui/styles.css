@@ -610,6 +610,40 @@ body {
   gap: 10px;
 }
 
+.ai-advice-bar {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 4px;
+}
+
+.ai-advice-bar[hidden] {
+  display: none;
+}
+
+.ai-loading {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.ai-error {
+  color: #fecaca;
+}
+
+.ai-hallucination-warn {
+  color: #facc15;
+  font-weight: 700;
+  margin-left: 8px;
+  font-size: 13px;
+}
+
+.ai-restart-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-style: italic;
+}
+
 @media (max-width: 960px) {
   .workspace {
     grid-template-columns: 1fr;

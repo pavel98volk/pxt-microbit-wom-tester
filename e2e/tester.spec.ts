@@ -88,7 +88,9 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     ]);
     const jsonPath = await jsonDownload.path();
     const jsonReport = JSON.parse(fs.readFileSync(jsonPath!, "utf-8"));
+    expect(jsonReport.projectUrl).toBeUndefined();
     expect(jsonReport.summary).toEqual({ total: 6, passed: 5, failed: 1, skipped: 0 });
+    await expect(page.locator("#ai-advice-bar")).toBeHidden();
 
     // Seed a sentinel "My Projects" record in IndexedDB and re-run passing suite to prove cleanup preserves user projects
     await page.evaluate(async () => {
@@ -257,6 +259,110 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     await expect(suiteSelect).toHaveValue("windshield_wipers.womts");
     await expect(page.locator("#start-test-btn")).toBeDisabled();
     await expect(page.locator("#share-btn")).toBeEnabled();
-    await expect(page.locator("#runner-status")).toHaveText("Idle");
+    expect(page.locator("#runner-status")).toHaveText("Idle");
+  });
+
+  test("Download AI -> Downloading x% -> AI advice flow when downloadable, hidden when unavailable", async ({ page }) => {
+    const projectUrl = readExampleLink();
+
+    // Case 1: Model is unavailable -> button remains hidden and create() is never called
+    await page.addInitScript(() => {
+      (window as any).__nanoCreateCalled = false;
+      (window as any).LanguageModel = {
+        availability: async () => "unavailable",
+        create: async () => {
+          (window as any).__nanoCreateCalled = true;
+          return { prompt: async () => "should not happen", destroy: () => {} };
+        },
+      };
+    });
+
+    await page.goto("./");
+    await page.locator("#project-url-input").fill(projectUrl);
+    await page.locator("#suite-select").selectOption("example_project.womts");
+    await page.locator("#start-test-btn").click();
+    await expect(page.locator("#runner-status")).toHaveText(/^Done:\s+5\/6 passed/, { timeout: 55_000 });
+    await expect(page.locator("#ai-advice-bar")).toBeHidden();
+    expect(await page.evaluate(() => (window as any).__nanoCreateCalled)).toBe(false);
+
+    // Case 2: Model starts as "downloadable" -> shows "Download AI" without auto-downloading,
+    // clicking it shows disabled "Downloading x%" then switches to "AI advice"
+    await page.addInitScript(() => {
+      let status = "downloadable";
+      (window as any).__nanoCreateCount = 0;
+      (window as any).__lastAiPrompt = "";
+      (window as any).LanguageModel = {
+        availability: async () => status,
+        create: async (opts?: { monitor?: (m: any) => void }) => {
+          (window as any).__nanoCreateCount += 1;
+          if (status === "downloadable") {
+            const listeners: Array<(e: { loaded: number; total?: number }) => void> = [];
+            opts?.monitor?.({
+              addEventListener: (type: string, fn: (e: { loaded: number; total?: number }) => void) => {
+                if (type === "downloadprogress") listeners.push(fn);
+              },
+            });
+            await new Promise((r) => setTimeout(r, 80));
+            for (const fn of listeners) fn({ loaded: 0.35 });
+            await new Promise((r) => setTimeout(r, 120));
+            for (const fn of listeners) fn({ loaded: 0.8 });
+            await new Promise((r) => setTimeout(r, 120));
+            status = "available";
+          }
+          return {
+            prompt: async (text: string) => {
+              (window as any).__lastAiPrompt = text;
+              return "**[FAIL] Setting 1st potentiometer to 512 plays melody (expected failure demo):**\nDid you add a potentiometer block to your project?";
+            },
+            destroy: () => {},
+          };
+        },
+      };
+    });
+
+    await page.goto("./");
+    await page.locator("#project-url-input").fill(projectUrl);
+    await page.locator("#suite-select").selectOption("example_project.womts");
+    await page.locator("#start-test-btn").click();
+    await expect(page.locator("#runner-status")).toHaveText(/^Done:\s+5\/6 passed/, { timeout: 55_000 });
+
+    const aiBtn = page.locator("#ai-advice-btn");
+    await expect(aiBtn).toBeVisible();
+    await expect(aiBtn).toBeEnabled();
+    await expect(aiBtn).toHaveText("Download AI");
+    expect(await page.evaluate(() => (window as any).__nanoCreateCount)).toBe(0);
+
+    await aiBtn.click();
+    await expect(aiBtn).toBeDisabled();
+    await expect(aiBtn).toHaveText(/^Downloading \d+%$/);
+    await expect(aiBtn).toHaveText("Downloading 80%", { timeout: 2000 });
+    await expect(aiBtn).toHaveText("AI advice", { timeout: 3000 });
+    await expect(aiBtn).toBeEnabled();
+
+    await aiBtn.click();
+
+    const aiModal = page.locator("#ai-modal");
+    await expect(aiModal).toBeVisible();
+    await expect(page.locator("#ai-modal-title")).toContainText("AI Advice (Gemini Nano)");
+    await expect(page.locator("#ai-modal-title")).toContainText("expect hallucinations");
+    await expect(page.locator("#ai-modal-body")).toContainText("Did you add a potentiometer block to your project?");
+    await expect(page.locator("#ai-modal-body")).toContainText(
+      "You might want to restart the test to exclude false negative errors.",
+    );
+
+    const capturedPrompt = await page.evaluate(() => (window as any).__lastAiPrompt as string);
+    expect(capturedPrompt).toContain("Example Project");
+    expect(capturedPrompt).toContain("External Button");
+    expect(capturedPrompt).toContain('Module "potentiometer" #1 not found');
+    expect(capturedPrompt).toContain("MakeCode");
+    expect(capturedPrompt).toContain("**[FAIL]");
+    expect(capturedPrompt).not.toContain("Project:");
+    expect(capturedPrompt.toLowerCase()).not.toContain("false negative");
+    expect(capturedPrompt.toLowerCase()).not.toContain("restart");
+    expect(capturedPrompt.toLowerCase()).not.toContain("re-run");
+    expect(capturedPrompt).not.toContain("at Object.");
+
+    await page.locator("#ai-modal-close-btn").click();
+    await expect(aiModal).toBeHidden();
   });
 });

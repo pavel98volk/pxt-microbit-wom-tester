@@ -128,7 +128,7 @@ export function renderMarkdownToHtml(markdown: string): string {
       paraLines.push(formatInline(escapeHtml(cur)));
       i++;
     }
-    out.push(`<p>${paraLines.join(" ")}</p>`);
+    out.push(`<p>${paraLines.join("<br />")}</p>`);
   }
 
   return out.join("\n");

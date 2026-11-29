@@ -1,13 +1,13 @@
 import type { SuiteRunReport } from "../runtime/runner.ts";
 
 export function formatReportAsJson(report: SuiteRunReport): string {
-  return JSON.stringify(report, null, 2);
+  const { projectUrl: _omit, ...withoutProject } = report;
+  return JSON.stringify(withoutProject, null, 2);
 }
 
 export function formatReportAsText(report: SuiteRunReport): string {
   const lines: string[] = [];
   lines.push(`Suite: ${report.suiteTitle}`);
-  lines.push(`Project: ${report.projectUrl}`);
   lines.push(`Started: ${report.startedAt}`);
   lines.push(`Finished: ${report.finishedAt}`);
   lines.push(
@@ -34,6 +34,51 @@ export function formatReportAsText(report: SuiteRunReport): string {
       const stackLines = r.stack.split("\n").slice(0, 6);
       for (const sl of stackLines) {
         lines.push(`      ${sl}`);
+      }
+    }
+  }
+
+  return lines.join("\n");
+}
+
+const MAX_AI_FALLBACK_LOGS = 2;
+
+export function formatReportForAi(report: SuiteRunReport): string {
+  const lines: string[] = [];
+  lines.push(
+    `Suite: ${report.suiteTitle} (${report.summary.passed}/${report.summary.total} passed, ${report.summary.failed} failed)`,
+  );
+
+  const passed = report.results.filter((r) => r.status === "passed");
+  const failed = report.results.filter((r) => r.status === "failed");
+
+  if (passed.length > 0) {
+    lines.push("");
+    lines.push("Passed tests:");
+    for (const r of passed) {
+      const tagsPart = r.tags?.length ? `[${r.tags.join(", ")}] ` : "";
+      lines.push(`- ${tagsPart}${r.name}`);
+    }
+  }
+
+  if (failed.length > 0) {
+    lines.push("");
+    lines.push("Failed tests:");
+    for (const r of failed) {
+      lines.push(`[FAIL] ${r.name}`);
+      const kindTag = r.kind === "analysis" ? "Static" : "Sim";
+      const tagsPart = r.tags?.length ? `, ${r.tags.join(", ")}` : "";
+      lines.push(`  Type: ${kindTag}${tagsPart}`);
+      if (r.customFailMsg) {
+        lines.push(`  Reason: ${r.customFailMsg}`);
+      }
+      if (r.errorMessage) {
+        lines.push(`  Error: ${r.errorMessage}`);
+      }
+      if (!r.customFailMsg && !r.errorMessage && r.logs.length > 0) {
+        for (const log of r.logs.slice(-MAX_AI_FALLBACK_LOGS)) {
+          lines.push(`  - ${log}`);
+        }
       }
     }
   }

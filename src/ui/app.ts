@@ -7,12 +7,18 @@ import {
   type SuiteRunReport,
 } from "../runtime/runner.ts";
 import { TestAbortedError } from "../runtime/wait.ts";
+import {
+  downloadGeminiNano,
+  getGeminiNanoAvailability,
+  requestGeminiNanoAdvice,
+} from "../utils/geminiNano.ts";
 import { renderMarkdownToHtml } from "../utils/markdown.ts";
 import { buildShareUrl, parseShareParams } from "../utils/shareLink.ts";
 import { parseProjectUrl } from "../utils/url.ts";
 import {
   formatReportAsJson,
   formatReportAsText,
+  formatReportForAi,
   triggerDownload,
 } from "./exporter.ts";
 
@@ -128,6 +134,9 @@ export function mountTesterApp(root: HTMLElement): void {
               Paste a MakeCode WoM share link (<code>#project:</code>, <code>#pub:</code>, <code>#import:</code>, or <code>?import=</code>), choose a built-in <code>*.womts</code> suite or upload your own, and click <strong>Start test</strong>.
             </div>
           </div>
+          <div id="ai-advice-bar" class="ai-advice-bar" hidden>
+            <button id="ai-advice-btn" class="btn btn-primary" type="button">AI advice</button>
+          </div>
         </div>
       </section>
 
@@ -183,6 +192,18 @@ export function mountTesterApp(root: HTMLElement): void {
         </div>
       </div>
     </div>
+
+    <div id="ai-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="ai-modal-title" class="modal-title">AI Advice (Gemini Nano) <span class="ai-hallucination-warn">expect hallucinations</span></h2>
+        </div>
+        <div id="ai-modal-body" class="modal-body markdown-body"></div>
+        <div class="modal-footer">
+          <button id="ai-modal-close-btn" class="btn modal-close-btn" type="button" aria-label="Close AI advice">x</button>
+        </div>
+      </div>
+    </div>
   `;
 
   const urlInput = root.querySelector<HTMLInputElement>("#project-url-input")!;
@@ -202,6 +223,8 @@ export function mountTesterApp(root: HTMLElement): void {
   const reportDescription = root.querySelector<HTMLDetailsElement>("#report-description")!;
   const reportDescriptionBody = root.querySelector<HTMLDivElement>("#report-description-body")!;
   const reportSteps = root.querySelector<HTMLDivElement>("#report-steps")!;
+  const aiAdviceBar = root.querySelector<HTMLDivElement>("#ai-advice-bar")!;
+  const aiAdviceBtn = root.querySelector<HTMLButtonElement>("#ai-advice-btn")!;
   const exportJsonBtn = root.querySelector<HTMLButtonElement>("#export-json-btn")!;
   const exportTxtBtn = root.querySelector<HTMLButtonElement>("#export-txt-btn")!;
   const simContainer = root.querySelector<HTMLDivElement>("#sim-container")!;
@@ -217,13 +240,51 @@ export function mountTesterApp(root: HTMLElement): void {
   const shareUrlOutput = root.querySelector<HTMLInputElement>("#share-url-output")!;
   const shareCopyBtn = root.querySelector<HTMLButtonElement>("#share-copy-btn")!;
   const shareModalCloseBtn = root.querySelector<HTMLButtonElement>("#share-modal-close-btn")!;
+  const aiModal = root.querySelector<HTMLDivElement>("#ai-modal")!;
+  const aiModalBody = root.querySelector<HTMLDivElement>("#ai-modal-body")!;
+  const aiModalCloseBtn = root.querySelector<HTMLButtonElement>("#ai-modal-close-btn")!;
 
   let builtInSuites = new Map<string, BuiltInSuiteEntry>();
-  const descriptionCache = new Map<string, string>();
+  const descriptionCache = new Map<string, { md: string; html: string }>();
   let uploadedSuite: { name: string; content: string } | null = null;
   let lastReport: SuiteRunReport | null = null;
+  let lastRunDescriptionMd: string | null = null;
   let activeAbort: AbortController | null = null;
   let pendingSuiteFromUrl: string | undefined;
+  let aiBtnMode: "hidden" | "download" | "downloading" | "advice" = "hidden";
+  let aiPollTimer: number | null = null;
+
+  const stopAiPoll = () => {
+    if (aiPollTimer !== null) {
+      window.clearInterval(aiPollTimer);
+      aiPollTimer = null;
+    }
+  };
+
+  const setAiButtonState = (
+    mode: "hidden" | "download" | "downloading" | "advice",
+    progressPct?: number,
+  ) => {
+    aiBtnMode = mode;
+    if (mode === "hidden") {
+      aiAdviceBar.hidden = true;
+      aiAdviceBtn.disabled = false;
+      aiAdviceBtn.textContent = "AI advice";
+      return;
+    }
+    aiAdviceBar.hidden = false;
+    if (mode === "download") {
+      aiAdviceBtn.disabled = false;
+      aiAdviceBtn.textContent = "Download AI";
+    } else if (mode === "downloading") {
+      aiAdviceBtn.disabled = true;
+      aiAdviceBtn.textContent =
+        progressPct !== undefined ? `Downloading ${progressPct}%` : "Downloading...";
+    } else {
+      aiAdviceBtn.disabled = false;
+      aiAdviceBtn.textContent = "AI advice";
+    }
+  };
 
   const getActiveBuiltInSuite = (): BuiltInSuiteEntry | null => {
     if (uploadedSuite) return null;
@@ -241,7 +302,9 @@ export function mountTesterApp(root: HTMLElement): void {
     startBtn.disabled = Boolean(activeAbort) || !hasProject || !hasAnySuite;
   };
 
-  const fetchDescriptionHtml = async (descriptionFile: string): Promise<string> => {
+  const fetchDescription = async (
+    descriptionFile: string,
+  ): Promise<{ md: string; html: string }> => {
     const cached = descriptionCache.get(descriptionFile);
     if (cached !== undefined) return cached;
     const resp = await fetch(`${baseUrl}tests/${descriptionFile}`);
@@ -249,9 +312,9 @@ export function mountTesterApp(root: HTMLElement): void {
       throw new Error(`Failed to fetch description (${resp.status})`);
     }
     const md = await resp.text();
-    const html = renderMarkdownToHtml(md);
-    descriptionCache.set(descriptionFile, html);
-    return html;
+    const entry = { md, html: renderMarkdownToHtml(md) };
+    descriptionCache.set(descriptionFile, entry);
+    return entry;
   };
 
   const closeDescrModal = () => {
@@ -260,6 +323,10 @@ export function mountTesterApp(root: HTMLElement): void {
 
   const closeShareModal = () => {
     shareModal.hidden = true;
+  };
+
+  const closeAiModal = () => {
+    aiModal.hidden = true;
   };
 
   const updateShareUrlOutput = () => {
@@ -435,7 +502,7 @@ export function mountTesterApp(root: HTMLElement): void {
     if (!active?.descriptionFile) return;
     setError(null);
     try {
-      const html = await fetchDescriptionHtml(active.descriptionFile);
+      const { html } = await fetchDescription(active.descriptionFile);
       descrModalTitle.textContent = `${active.name} — Task Description`;
       descrModalBody.innerHTML = html;
       descrModal.hidden = false;
@@ -478,10 +545,72 @@ export function mountTesterApp(root: HTMLElement): void {
     }
   });
 
+  aiAdviceBtn.addEventListener("click", async () => {
+    if (aiBtnMode === "download") {
+      stopAiPoll();
+      setAiButtonState("downloading", 0);
+      setError(null);
+      try {
+        await downloadGeminiNano((pct) => {
+          if (aiBtnMode === "downloading") {
+            setAiButtonState("downloading", pct);
+          }
+        });
+        if (lastReport) {
+          setAiButtonState("advice");
+        } else {
+          setAiButtonState("hidden");
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setAiButtonState("download");
+      }
+      return;
+    }
+
+    if (aiBtnMode !== "advice" || !lastReport) return;
+    aiModalBody.innerHTML = `<p class="ai-loading">Analyzing results with Gemini Nano...</p>`;
+    aiModal.hidden = false;
+    aiAdviceBtn.disabled = true;
+    aiModalCloseBtn.focus();
+
+    try {
+      const allPassed = lastReport.summary.failed === 0 && lastReport.summary.total > 0;
+      const reply = await requestGeminiNanoAdvice(
+        {
+          taskDescriptionMd: lastRunDescriptionMd,
+          reportText: formatReportForAi(lastReport),
+          allPassed,
+        },
+        undefined,
+        (partial) => {
+          aiModalBody.innerHTML = renderMarkdownToHtml(partial);
+        },
+      );
+      const renderedReply = renderMarkdownToHtml(reply);
+      aiModalBody.innerHTML = allPassed
+        ? renderedReply
+        : `${renderedReply}<p class="ai-restart-note">You might want to restart the test to exclude false negative errors.</p>`;
+    } catch (err) {
+      aiModalBody.innerHTML = `<p class="ai-error">${escapeHtml(err instanceof Error ? err.message : String(err))}</p>`;
+    } finally {
+      if (aiBtnMode === "advice") {
+        aiAdviceBtn.disabled = false;
+      }
+    }
+  });
+  aiModalCloseBtn.addEventListener("click", closeAiModal);
+  aiModal.addEventListener("click", (e) => {
+    if (e.target === aiModal) {
+      closeAiModal();
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!descrModal.hidden) closeDescrModal();
       if (!shareModal.hidden) closeShareModal();
+      if (!aiModal.hidden) closeAiModal();
     }
   });
 
@@ -541,7 +670,10 @@ export function mountTesterApp(root: HTMLElement): void {
 
   startBtn.addEventListener("click", async () => {
     setError(null);
+    stopAiPoll();
     lastReport = null;
+    lastRunDescriptionMd = null;
+    setAiButtonState("hidden");
     exportJsonBtn.disabled = true;
     exportTxtBtn.disabled = true;
 
@@ -587,15 +719,18 @@ export function mountTesterApp(root: HTMLElement): void {
     const activeBuiltIn = getActiveBuiltInSuite();
     if (activeBuiltIn?.descriptionFile) {
       try {
-        const descHtml = await fetchDescriptionHtml(activeBuiltIn.descriptionFile);
-        reportDescriptionBody.innerHTML = descHtml;
+        const { md, html } = await fetchDescription(activeBuiltIn.descriptionFile);
+        lastRunDescriptionMd = md;
+        reportDescriptionBody.innerHTML = html;
         reportDescription.open = false;
         reportDescription.hidden = false;
       } catch {
+        lastRunDescriptionMd = null;
         reportDescription.hidden = true;
         reportDescriptionBody.innerHTML = "";
       }
     } else {
+      lastRunDescriptionMd = null;
       reportDescription.hidden = true;
       reportDescriptionBody.innerHTML = "";
     }
@@ -673,6 +808,33 @@ export function mountTesterApp(root: HTMLElement): void {
       exportTxtBtn.disabled = false;
       renderSteps(report.results, compiled.config.title);
       runnerStatus.textContent = `Done: ${report.summary.passed}/${report.summary.total} passed (${report.totalDurationMs}ms)`;
+
+      const availability = await getGeminiNanoAvailability();
+      if (lastReport === report) {
+        if (availability === "available") {
+          setAiButtonState("advice");
+        } else if (availability === "downloadable") {
+          setAiButtonState("download");
+        } else if (availability === "downloading") {
+          setAiButtonState("downloading");
+          aiPollTimer = window.setInterval(async () => {
+            const nextStatus = await getGeminiNanoAvailability();
+            if (lastReport !== report) {
+              stopAiPoll();
+              return;
+            }
+            if (nextStatus === "available") {
+              stopAiPoll();
+              setAiButtonState("advice");
+            } else if (nextStatus === "unavailable") {
+              stopAiPoll();
+              setAiButtonState("hidden");
+            }
+          }, 1500);
+        } else {
+          setAiButtonState("hidden");
+        }
+      }
     } catch (err) {
       if (err instanceof TestAbortedError || abortController.signal.aborted) {
         runnerStatus.textContent = "Aborted";

@@ -21,4 +21,9 @@ describe("renderMarkdownToHtml", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
   });
+
+  it("preserves single newlines inside paragraphs as line breaks", () => {
+    const html = renderMarkdownToHtml("**[FAIL] Test:**\nDid you check it?");
+    expect(html).toContain("<p><strong>[FAIL] Test:</strong><br />Did you check it?</p>");
+  });
 });
