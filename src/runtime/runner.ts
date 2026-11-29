@@ -11,9 +11,14 @@ export interface SuiteConfig {
   resetBeforeEach: boolean;
 }
 
+export interface AnalysisOptions {
+  tags?: string[];
+}
+
 export interface TestOptions {
   reset?: boolean;
   timeoutMs?: number;
+  tags?: string[];
 }
 
 export interface AnalysisContext {
@@ -37,7 +42,7 @@ export type TestFn = (ctx: TestContext) => void | Promise<void>;
 
 export interface CompiledTestSuite {
   config: SuiteConfig;
-  analyses: Array<{ name: string; fn: AnalysisFn }>;
+  analyses: Array<{ name: string; tags: string[]; fn: AnalysisFn }>;
   tests: Array<{ name: string; options: TestOptions; fn: TestFn }>;
   setActiveHooks(logFn: (msg: string) => void, waitHelper: WaitHelper): void;
 }
@@ -48,6 +53,7 @@ export interface StepResult {
   id: string;
   kind: "analysis" | "test";
   name: string;
+  tags: string[];
   status: TestStatus;
   durationMs: number;
   logs: string[];
@@ -92,12 +98,15 @@ export function compileWomtsSuite(
     resetBeforeEach: false,
   };
 
-  const analyses: Array<{ name: string; fn: AnalysisFn }> = [];
+  const analyses: Array<{ name: string; tags: string[]; fn: AnalysisFn }> = [];
   const tests: Array<{ name: string; options: TestOptions; fn: TestFn }> = [];
 
   // Active step log callback dynamically bound while executing a step
   let activeLog: (msg: string) => void = () => {};
   let activeWait: WaitHelper = createWait((m) => activeLog(m));
+
+  const normalizeTags = (raw: unknown): string[] =>
+    Array.isArray(raw) ? raw.map((t) => String(t).trim()).filter(Boolean) : [];
 
   const suite = (opts: Partial<SuiteConfig> = {}) => {
     if (opts.title !== undefined) config.title = String(opts.title);
@@ -106,11 +115,23 @@ export function compileWomtsSuite(
     if (opts.resetBeforeEach !== undefined) config.resetBeforeEach = Boolean(opts.resetBeforeEach);
   };
 
-  const analysis = (name: string, fn: AnalysisFn) => {
-    if (typeof fn !== "function") {
-      throw new Error(`analysis("${name}", fn) requires a function`);
+  const analysis = (
+    name: string,
+    optionsOrFn: AnalysisOptions | AnalysisFn,
+    maybeFn?: AnalysisFn,
+  ) => {
+    let options: AnalysisOptions = {};
+    let fn: AnalysisFn | undefined;
+    if (typeof optionsOrFn === "function") {
+      fn = optionsOrFn;
+    } else {
+      options = optionsOrFn ?? {};
+      fn = maybeFn;
     }
-    analyses.push({ name: String(name), fn });
+    if (typeof fn !== "function") {
+      throw new Error(`analysis("${name}", ...) requires a function`);
+    }
+    analyses.push({ name: String(name), tags: normalizeTags(options.tags), fn });
   };
 
   const test = (
@@ -129,7 +150,11 @@ export function compileWomtsSuite(
     if (typeof fn !== "function") {
       throw new Error(`test("${name}", ...) requires a test function`);
     }
-    tests.push({ name: String(name), options, fn });
+    tests.push({
+      name: String(name),
+      options: { ...options, tags: normalizeTags(options.tags) },
+      fn,
+    });
   };
 
   const log = (msg: string) => {
@@ -208,6 +233,7 @@ export async function executeCompiledSuite(params: {
       id: `analysis-${idx}`,
       kind: "analysis" as const,
       name: a.name,
+      tags: a.tags,
       status: "pending" as TestStatus,
       durationMs: 0,
       logs: [],
@@ -216,6 +242,7 @@ export async function executeCompiledSuite(params: {
       id: `test-${idx}`,
       kind: "test" as const,
       name: t.name,
+      tags: t.options.tags ?? [],
       status: "pending" as TestStatus,
       durationMs: 0,
       logs: [],

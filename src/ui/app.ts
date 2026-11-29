@@ -198,12 +198,17 @@ export function mountTesterApp(root: HTMLElement): void {
           failHtml = `<div class="step-fail-callout">${reasonBlock}${errBlock}${stackBlock}</div>`;
         }
 
+        const tagsHtml = (step.tags ?? [])
+          .map((tag) => `<span class="step-tag">${escapeHtml(tag)}</span>`)
+          .join("");
+
         return `
           <article class="step-card status-${step.status}" data-step-id="${escapeHtml(step.id)}">
             <div class="step-card-header">
               <div class="step-title-wrap">
                 <span class="badge ${statusBadgeClass(step.status)}">${statusBadgeText(step.status)}</span>
                 <span class="step-kind">${step.kind === "analysis" ? "Static" : "Sim"}</span>
+                ${tagsHtml}
                 <span class="step-name">${escapeHtml(step.name)}</span>
               </div>
               <span class="step-duration">${step.durationMs}ms</span>
@@ -344,6 +349,7 @@ export function mountTesterApp(root: HTMLElement): void {
         id: `analysis-${idx}`,
         kind: "analysis" as const,
         name: a.name,
+        tags: a.tags,
         status: "pending" as const,
         durationMs: 0,
         logs: [],
@@ -352,6 +358,7 @@ export function mountTesterApp(root: HTMLElement): void {
         id: `test-${idx}`,
         kind: "test" as const,
         name: t.name,
+        tags: t.options.tags ?? [],
         status: "pending" as const,
         durationMs: 0,
         logs: [],

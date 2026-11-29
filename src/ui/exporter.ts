@@ -18,7 +18,9 @@ export function formatReportAsText(report: SuiteRunReport): string {
   for (const r of report.results) {
     const tag = r.status.toUpperCase().padEnd(6, " ");
     const kindTag = r.kind === "analysis" ? "Static" : "Sim";
-    lines.push(`[${tag}] [${kindTag}] ${r.name} (${r.durationMs}ms)`);
+    const taskTags = (r.tags ?? []).map((t) => `[${t}]`).join(" ");
+    const tagsPart = taskTags ? `${taskTags} ` : "";
+    lines.push(`[${tag}] [${kindTag}] ${tagsPart}${r.name} (${r.durationMs}ms)`);
     for (const log of r.logs) {
       lines.push(`    - ${log}`);
     }

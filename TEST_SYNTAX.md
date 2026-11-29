@@ -65,17 +65,21 @@ suite({
 });
 ```
 
+### `analysis(name, [options], ({ code, expect, assert, log }) => { ... })`
+Defines a static program analysis check. Optional `options` accepts `tags` (`string[]`).
+
 ### `test(name, [options], async ({ sim, code, expect, wait, log }) => { ... })`
 Per-test options override suite defaults:
 
 ```js
-test("Fresh start check", { reset: true, timeoutMs: 8000 }, async ({ sim, expect, wait }) => {
+test("Fresh start check", { reset: true, timeoutMs: 8000, tags: ["Task 1"] }, async ({ sim, expect, wait }) => {
   // ...
 });
 ```
 
 - `reset` (`boolean`): If `true`, restarts the simulator program cleanly before running this test. You can also call `await sim.reset()` manually mid-test.
 - `timeoutMs` (`number`): Per-test execution timeout in milliseconds.
+- `tags` (`string[]`): Optional labels (e.g., `["Task 1"]`) displayed in the report UI and text/JSON exports.
 
 ---
 
