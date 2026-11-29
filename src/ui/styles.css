@@ -567,6 +567,42 @@ body {
   font-weight: 700;
 }
 
+.share-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.share-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.share-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.share-check-row input[type="checkbox"]:disabled + span {
+  opacity: 0.55;
+}
+
+.share-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.share-output-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 @media (max-width: 960px) {
   .workspace {
     grid-template-columns: 1fr;

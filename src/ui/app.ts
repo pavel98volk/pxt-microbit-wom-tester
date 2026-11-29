@@ -8,6 +8,7 @@ import {
 } from "../runtime/runner.ts";
 import { TestAbortedError } from "../runtime/wait.ts";
 import { renderMarkdownToHtml } from "../utils/markdown.ts";
+import { buildShareUrl, parseShareParams } from "../utils/shareLink.ts";
 import { parseProjectUrl } from "../utils/url.ts";
 import {
   formatReportAsJson,
@@ -81,6 +82,7 @@ export function mountTesterApp(root: HTMLElement): void {
           />
         </div>
         <div class="control-group">
+          <button id="share-btn" class="btn" type="button">Share</button>
           <button id="start-test-btn" class="btn btn-primary" type="button">Start test</button>
           <button id="stop-test-btn" class="btn btn-danger" type="button" hidden>Stop</button>
         </div>
@@ -152,6 +154,34 @@ export function mountTesterApp(root: HTMLElement): void {
         </div>
       </div>
     </div>
+
+    <div id="share-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="share-modal-title" class="modal-title">Share Link</h2>
+        </div>
+        <div class="modal-body share-modal-body">
+          <p class="share-hint">Choose what to embed in the shareable link (recipients will see fields pre-filled and can click <strong>Start test</strong>):</p>
+          <label class="share-check-row">
+            <input id="share-include-project" type="checkbox" />
+            <span>Include project link</span>
+            <span id="share-project-note" class="share-note"></span>
+          </label>
+          <label class="share-check-row">
+            <input id="share-include-suite" type="checkbox" />
+            <span>Include test suite</span>
+            <span id="share-suite-note" class="share-note"></span>
+          </label>
+          <div class="share-output-row">
+            <input id="share-url-output" class="text-input" type="text" readonly spellcheck="false" aria-label="Generated share URL" />
+            <button id="share-copy-btn" class="btn btn-primary" type="button">Copy link</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="share-modal-close-btn" class="btn modal-close-btn" type="button" aria-label="Close share dialog">x</button>
+        </div>
+      </div>
+    </div>
   `;
 
   const urlInput = root.querySelector<HTMLInputElement>("#project-url-input")!;
@@ -161,6 +191,7 @@ export function mountTesterApp(root: HTMLElement): void {
   const suiteDropZone = root.querySelector<HTMLLabelElement>("#suite-drop-zone")!;
   const uploadedFileLabel = root.querySelector<HTMLSpanElement>("#uploaded-file-label")!;
   const clearUploadBtn = root.querySelector<HTMLButtonElement>("#clear-upload-btn")!;
+  const shareBtn = root.querySelector<HTMLButtonElement>("#share-btn")!;
   const startBtn = root.querySelector<HTMLButtonElement>("#start-test-btn")!;
   const stopBtn = root.querySelector<HTMLButtonElement>("#stop-test-btn")!;
   const runnerStatus = root.querySelector<HTMLSpanElement>("#runner-status")!;
@@ -177,12 +208,21 @@ export function mountTesterApp(root: HTMLElement): void {
   const descrModalTitle = root.querySelector<HTMLHeadingElement>("#descr-modal-title")!;
   const descrModalBody = root.querySelector<HTMLDivElement>("#descr-modal-body")!;
   const descrModalCloseBtn = root.querySelector<HTMLButtonElement>("#descr-modal-close-btn")!;
+  const shareModal = root.querySelector<HTMLDivElement>("#share-modal")!;
+  const shareIncludeProject = root.querySelector<HTMLInputElement>("#share-include-project")!;
+  const shareIncludeSuite = root.querySelector<HTMLInputElement>("#share-include-suite")!;
+  const shareProjectNote = root.querySelector<HTMLSpanElement>("#share-project-note")!;
+  const shareSuiteNote = root.querySelector<HTMLSpanElement>("#share-suite-note")!;
+  const shareUrlOutput = root.querySelector<HTMLInputElement>("#share-url-output")!;
+  const shareCopyBtn = root.querySelector<HTMLButtonElement>("#share-copy-btn")!;
+  const shareModalCloseBtn = root.querySelector<HTMLButtonElement>("#share-modal-close-btn")!;
 
   let builtInSuites = new Map<string, BuiltInSuiteEntry>();
   const descriptionCache = new Map<string, string>();
   let uploadedSuite: { name: string; content: string } | null = null;
   let lastReport: SuiteRunReport | null = null;
   let activeAbort: AbortController | null = null;
+  let pendingSuiteFromUrl: string | undefined;
 
   const getActiveBuiltInSuite = (): BuiltInSuiteEntry | null => {
     if (uploadedSuite) return null;
@@ -209,6 +249,76 @@ export function mountTesterApp(root: HTMLElement): void {
 
   const closeDescrModal = () => {
     descrModal.hidden = true;
+  };
+
+  const closeShareModal = () => {
+    shareModal.hidden = true;
+  };
+
+  const updateShareUrlOutput = () => {
+    const projectUrl = shareIncludeProject.checked ? urlInput.value.trim() : undefined;
+    const activeBuiltIn = getActiveBuiltInSuite();
+    const suiteFile = shareIncludeSuite.checked && activeBuiltIn ? activeBuiltIn.file : undefined;
+    const generated = buildShareUrl({
+      baseHref: window.location.href,
+      projectUrl,
+      suiteFile,
+    });
+    shareUrlOutput.value = generated;
+    shareCopyBtn.disabled = !projectUrl && !suiteFile;
+    shareCopyBtn.textContent = "Copy link";
+  };
+
+  const openShareModal = () => {
+    const hasProject = urlInput.value.trim().length > 0;
+    const activeBuiltIn = getActiveBuiltInSuite();
+    const hasSuite = Boolean(activeBuiltIn);
+
+    shareIncludeProject.disabled = !hasProject;
+    shareIncludeProject.checked = hasProject;
+    shareProjectNote.textContent = hasProject ? "" : "(no project link entered)";
+
+    shareIncludeSuite.disabled = !hasSuite;
+    shareIncludeSuite.checked = hasSuite;
+    shareSuiteNote.textContent = hasSuite
+      ? `(${activeBuiltIn!.name})`
+      : uploadedSuite
+        ? "(custom uploaded files cannot be embedded)"
+        : "(no built-in suite selected)";
+
+    updateShareUrlOutput();
+    shareModal.hidden = false;
+    shareModalCloseBtn.focus();
+  };
+
+  const selectBuiltInSuiteByParam = (target: string | undefined): void => {
+    if (!target || builtInSuites.size === 0) return;
+    const exact = builtInSuites.get(target);
+    const withExt = target.endsWith(".womts") ? undefined : builtInSuites.get(`${target}.womts`);
+    const match = exact ?? withExt;
+    if (match) {
+      suiteSelect.value = match.file;
+      if (uploadedSuite) {
+        uploadedSuite = null;
+        suiteFileInput.value = "";
+        uploadedFileLabel.textContent = "or Upload *.womts";
+        clearUploadBtn.hidden = true;
+      }
+      updateDescrButtonVisibility();
+    }
+  };
+
+  const applyShareParamsFromLocation = (clearMissing: boolean = false) => {
+    const parsed = parseShareParams(window.location);
+    if (parsed.projectUrl) {
+      urlInput.value = parsed.projectUrl;
+    } else if (clearMissing) {
+      urlInput.value = "";
+    }
+    if (parsed.suiteFile) {
+      pendingSuiteFromUrl = parsed.suiteFile;
+      selectBuiltInSuiteByParam(parsed.suiteFile);
+    }
   };
 
   const setError = (msg: string | null) => {
@@ -293,6 +403,7 @@ export function mountTesterApp(root: HTMLElement): void {
       suiteSelect.innerHTML = suites
         .map((s) => `<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)}</option>`)
         .join("");
+      selectBuiltInSuiteByParam(pendingSuiteFromUrl);
       updateDescrButtonVisibility();
     } catch (err) {
       suiteSelect.innerHTML = `<option value="">Failed to load suites</option>`;
@@ -326,9 +437,37 @@ export function mountTesterApp(root: HTMLElement): void {
       closeDescrModal();
     }
   });
+
+  shareBtn.addEventListener("click", openShareModal);
+  shareIncludeProject.addEventListener("change", updateShareUrlOutput);
+  shareIncludeSuite.addEventListener("change", updateShareUrlOutput);
+  shareCopyBtn.addEventListener("click", async () => {
+    const text = shareUrlOutput.value;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      shareUrlOutput.select();
+      document.execCommand("copy");
+    }
+    shareCopyBtn.textContent = "Copied!";
+    setTimeout(() => {
+      if (!shareModal.hidden) {
+        shareCopyBtn.textContent = "Copy link";
+      }
+    }, 1500);
+  });
+  shareModalCloseBtn.addEventListener("click", closeShareModal);
+  shareModal.addEventListener("click", (e) => {
+    if (e.target === shareModal) {
+      closeShareModal();
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !descrModal.hidden) {
-      closeDescrModal();
+    if (e.key === "Escape") {
+      if (!descrModal.hidden) closeDescrModal();
+      if (!shareModal.hidden) closeShareModal();
     }
   });
 
@@ -544,5 +683,7 @@ export function mountTesterApp(root: HTMLElement): void {
     }
   });
 
+  applyShareParamsFromLocation(false);
+  window.addEventListener("hashchange", () => applyShareParamsFromLocation(true));
   void loadBuiltInSuites();
 }

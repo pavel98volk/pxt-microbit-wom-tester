@@ -191,4 +191,62 @@ test.describe("pxt-microbit-wom-tester E2E", () => {
     expect(innerState.simWidth).toBeGreaterThan(200);
     expect(innerState.simHeight).toBeGreaterThan(200);
   });
+
+  test("Share modal embeds project link and/or suite and pre-fills fields on load without auto-start", async ({ page }) => {
+    const projectUrl = readExampleLink();
+    await page.goto("./");
+
+    const suiteSelect = page.locator("#suite-select");
+    await expect(suiteSelect.locator('option[value="windshield_wipers.womts"]')).toHaveCount(1);
+    await suiteSelect.selectOption("windshield_wipers.womts");
+
+    // 1. Suite-only share modal when project URL is empty
+    await page.locator("#share-btn").click();
+    const shareModal = page.locator("#share-modal");
+    await expect(shareModal).toBeVisible();
+    await expect(page.locator("#share-include-project")).toBeDisabled();
+    await expect(page.locator("#share-include-project")).not.toBeChecked();
+    await expect(page.locator("#share-include-suite")).toBeEnabled();
+    await expect(page.locator("#share-include-suite")).toBeChecked();
+
+    const suiteOnlyUrl = await page.locator("#share-url-output").inputValue();
+    expect(suiteOnlyUrl).toContain("#suite=windshield_wipers.womts");
+    expect(suiteOnlyUrl).not.toContain("project=");
+    await page.locator("#share-modal-close-btn").click();
+    await expect(shareModal).toBeHidden();
+
+    // 2. Both selected after entering project URL
+    await page.locator("#project-url-input").fill(projectUrl);
+    await page.locator("#share-btn").click();
+    await expect(page.locator("#share-include-project")).toBeEnabled();
+    await expect(page.locator("#share-include-project")).toBeChecked();
+    await expect(page.locator("#share-include-suite")).toBeChecked();
+
+    const bothUrl = await page.locator("#share-url-output").inputValue();
+    expect(bothUrl).toContain("suite=windshield_wipers.womts");
+    expect(bothUrl).toContain("project=");
+
+    // Toggling suite checkbox off updates URL to project-only
+    await page.locator("#share-include-suite").uncheck();
+    const projectOnlyUrl = await page.locator("#share-url-output").inputValue();
+    expect(projectOnlyUrl).not.toContain("suite=");
+    expect(projectOnlyUrl).toContain("project=");
+
+    // Re-check suite and close
+    await page.locator("#share-include-suite").check();
+    await page.locator("#share-modal-close-btn").click();
+
+    // 3. Navigating to combined share URL pre-fills both fields without auto-starting
+    await page.goto(bothUrl);
+    await expect(page.locator("#project-url-input")).toHaveValue(projectUrl);
+    await expect(suiteSelect).toHaveValue("windshield_wipers.womts");
+    await expect(page.locator("#suite-descr-btn")).toBeVisible();
+    await expect(page.locator("#runner-status")).toHaveText("Idle");
+
+    // 4. Navigating to suite-only share URL selects suite and leaves project input empty
+    await page.goto(suiteOnlyUrl);
+    await expect(page.locator("#project-url-input")).toHaveValue("");
+    await expect(suiteSelect).toHaveValue("windshield_wipers.womts");
+    await expect(page.locator("#runner-status")).toHaveText("Idle");
+  });
 });
