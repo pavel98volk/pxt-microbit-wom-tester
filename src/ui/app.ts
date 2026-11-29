@@ -227,7 +227,7 @@ export function mountTesterApp(root: HTMLElement): void {
         return;
       }
       suiteSelect.innerHTML = suites
-        .map((s) => `<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)} (${escapeHtml(s.file)})</option>`)
+        .map((s) => `<option value="${escapeHtml(s.file)}">${escapeHtml(s.name)}</option>`)
         .join("");
     } catch (err) {
       suiteSelect.innerHTML = `<option value="">Failed to load suites</option>`;
