@@ -1,9 +1,9 @@
 {
   "suites": [
     {
-      "file": "example_project.womts",
-      "name": "Example Project (with failing potentiometer test)",
-      "descriptionFile": "descriptions/example_project.md"
+      "file": "piggy_bank.womts",
+      "name": "Скарбничка",
+      "descriptionFile": "descriptions/piggy_bank.md"
     },
     {
       "file": "windshield_wipers.womts",

@@ -1,0 +1,403 @@
+suite({
+  title: "Скарбничка",
+  defaultTimeoutMs: 15000,
+  startupWaitMs: 600,
+  resetBeforeEach: true,
+});
+
+const TM1650_ALL_METHODS = [
+  "TM1650.on",
+  "TM1650.off",
+  "TM1650.clear",
+  "TM1650.digit",
+  "TM1650.showNumber",
+  "TM1650.showSring",
+  "TM1650.showRunging",
+  "TM1650.showHex",
+  "TM1650.showDpAt",
+  "TM1650.setIntensity",
+];
+
+const TM1650_WRITE_METHODS = [
+  "TM1650.showNumber",
+  "TM1650.showSring",
+  "TM1650.digit",
+  "TM1650.showHex",
+  "TM1650.showRunging",
+  "TM1650.showDpAt",
+];
+
+const LED_SHARED_PINS = ["P3", "P4", "P6", "P7", "P9", "P10"];
+
+const DIGITAL_PORT_PINS = {
+  P0P1: ["P0", "P1"],
+  "1": ["P0", "P1"],
+  P2P3: ["P2", "P3"],
+  "2": ["P2", "P3"],
+  P3P4: ["P3", "P4"],
+  "3": ["P3", "P4"],
+  P4P5: ["P4", "P5"],
+  "4": ["P4", "P5"],
+  P6P7: ["P6", "P7"],
+  "5": ["P6", "P7"],
+  P8P9: ["P8", "P9"],
+  "6": ["P8", "P9"],
+  P10P11: ["P10", "P11"],
+  "7": ["P10", "P11"],
+  P12P13: ["P12", "P13"],
+  "8": ["P12", "P13"],
+  P14P15: ["P14", "P15"],
+  "9": ["P14", "P15"],
+  P1P10: ["P1", "P10"],
+  "10": ["P1", "P10"],
+};
+
+const ANALOG_PORT_PINS = {
+  AP0P1: ["P0", "P1"],
+  P0P1: ["P0", "P1"],
+  "1": ["P0", "P1"],
+  AP2P3: ["P2", "P3"],
+  P2P3: ["P2", "P3"],
+  "2": ["P2", "P3"],
+  AP3P4: ["P3", "P4"],
+  P3P4: ["P3", "P4"],
+  "3": ["P3", "P4"],
+};
+
+const SERVO_PORT_PINS = {
+  P1: ["P1"],
+  "1": ["P1"],
+  P4: ["P4"],
+  "2": ["P4"],
+  P2: ["P2"],
+  "3": ["P2"],
+  P10: ["P10"],
+  "4": ["P10"],
+};
+
+function extractArgToken(arg) {
+  if (!arg) return "";
+  const trimmed = String(arg).trim();
+  const parts = trimmed.split(".");
+  return parts[parts.length - 1].trim();
+}
+
+function decodePins(arg, table, fallback) {
+  const token = extractArgToken(arg);
+  if (table[token]) {
+    return table[token];
+  }
+  return fallback;
+}
+
+function extractSinglePin(arg) {
+  if (!arg) return null;
+  const match = /\b(P(?:1[0-9]|20|[0-9]))\b/.exec(String(arg));
+  return match ? [match[1]] : null;
+}
+
+function collectStaticModuleUsages(code) {
+  const map = new Map();
+
+  const register = (type, pins) => {
+    if (!pins || pins.length === 0) return;
+    const sortedPins = Array.from(new Set(pins)).sort((a, b) => {
+      const na = parseInt(a.slice(1), 10);
+      const nb = parseInt(b.slice(1), 10);
+      return na - nb;
+    });
+    const pinKey = sortedPins.join(",");
+    const entryKey = `${type}:${pinKey}`;
+    if (!map.has(entryKey)) {
+      map.set(entryKey, { type, pins: sortedPins, pinKey });
+    }
+  };
+
+  const digitalCalls = [
+    ["ModuleWorld_Digital.IR", "ir", 0],
+    ["ModuleWorld_Digital.Ultrasonic", "ultrasonic", 0],
+    ["ModuleWorld_Digital.PIR", "pir", 0],
+    ["ModuleWorld_Digital.Collision", "collision", 0],
+    ["ModuleWorld_Digital.Button", "button", 0],
+    ["ModuleWorld_Digital.Vibration", "vibration", 0],
+    ["ModuleWorld_Digital.dht11value", "dht11", 1],
+    ["ModuleWorld_PWM.BuzzerPin", "buzzer", 0],
+    ["ModuleWorld_PWM.VibrationMot", "vibrationMotor", 0],
+  ];
+  for (const [callee, type, argIdx] of digitalCalls) {
+    for (const call of code.findCalls(callee)) {
+      register(type, decodePins(call.args[argIdx], DIGITAL_PORT_PINS, ["P0", "P1"]));
+    }
+  }
+
+  const analogCalls = [
+    ["ModuleWorld_Analog.Light", "light", 0],
+    ["ModuleWorld_Analog.Sound", "sound", 0],
+    ["ModuleWorld_Analog.Potentiometer", "potentiometer", 0],
+    ["ModuleWorld_Analog.Rocker", "joystick", 0],
+  ];
+  for (const [callee, type, argIdx] of analogCalls) {
+    for (const call of code.findCalls(callee)) {
+      register(type, decodePins(call.args[argIdx], ANALOG_PORT_PINS, ["P0", "P1"]));
+    }
+  }
+
+  for (const callee of [
+    "ModuleWorld_PWM.simInitServo",
+    "ModuleWorld_PWM.Servo",
+    "ModuleWorld_PWM.Servo2",
+  ]) {
+    for (const call of code.findCalls(callee)) {
+      register("servo", decodePins(call.args[0], SERVO_PORT_PINS, ["P1"]));
+    }
+  }
+
+  for (const callee of ["pins.servoWritePin", "pins.servoSetPulse"]) {
+    for (const call of code.findCalls(callee)) {
+      const pins = extractSinglePin(call.args[0]);
+      if (pins) register("servo", pins);
+    }
+  }
+
+  for (const pin of ["P0", "P1", "P2"]) {
+    for (const method of ["setAngle", "run", "stop", "setPulse", "setRange"]) {
+      if (code.hasCall(`servos.${pin}.${method}`)) {
+        register("servo", [pin]);
+      }
+    }
+  }
+
+  if (code.hasCall("ModuleWorld_PWM.RGB") || code.hasCall("ModuleWorld_PWM.RGB2")) {
+    register("rgb", ["P12", "P13", "P14"]);
+  }
+
+  if (TM1650_ALL_METHODS.some((m) => code.hasCall(m))) {
+    register("tm1650", ["P19", "P20"]);
+  }
+
+  if (code.hasCall("Module_World_Color.GetRGBValue")) {
+    register("color", ["P19", "P20"]);
+  }
+
+  return Array.from(map.values());
+}
+
+async function assertTamperHold(sim, expect, wait, holdMs, label) {
+  const seg = await sim.waitForModule("tm1650", 1, {
+    timeoutMs: 2500,
+    message: `${label}: Expected TM1650 7-segment display #1 to exist`,
+  });
+  const ir = await sim.waitForModule("ir", 1, {
+    timeoutMs: 2500,
+    message: `${label}: Expected IR obstacle sensor #1 to exist`,
+  });
+
+  const startVal = seg.number();
+  expect(startVal).not.toBe(null, `${label}: TM1650 must show a valid starting number`);
+
+  try {
+    ir.setObstacle(true);
+    const holdStart = Date.now();
+    while (Date.now() - holdStart < holdMs) {
+      await wait(50);
+      expect(seg.number()).toBe(
+        startVal,
+        `${label}: Counter must not increase while obstacle is held in front of IR sensor (expected ${startVal}, got ${seg.number()})`,
+      );
+    }
+    ir.setObstacle(false);
+
+    const releaseStart = Date.now();
+    while (Date.now() - releaseStart < 400) {
+      await wait(50);
+      expect(seg.number()).toBe(
+        startVal,
+        `${label}: Counter must not increase after releasing a jammed obstacle held for ${holdMs}ms (expected ${startVal}, got ${seg.number()})`,
+      );
+    }
+  } finally {
+    ir.setObstacle(false);
+  }
+}
+
+// Static analysis checks
+analysis("Variables are initialized before 'change by'", { tags: ["Task 2"] }, ({ code, expect }) => {
+  expect(code.findChangeBeforeSet()).toEqual(
+    [],
+    "Every variable must be initialized with 'set' before using 'change by'",
+  );
+});
+
+analysis("TM1650 display is turned on before showing data", { tags: ["Task 2"] }, ({ code, expect }) => {
+  expect(code.hasCall("TM1650.on")).toBe(
+    true,
+    "Turn on the TM1650 display with TM1650.on() before displaying numbers or text",
+  );
+  expect(code.isCalledBefore("TM1650.on", TM1650_WRITE_METHODS)).toBe(
+    true,
+    "Call TM1650 'turn on display' before writing numbers or text to the 7-segment display",
+  );
+});
+
+analysis("No pin conflicts between modules or LED matrix pins", { tags: ["Task 2"] }, ({ code, expect, log }) => {
+  const modules = collectStaticModuleUsages(code);
+  log(
+    `Detected modules: ${
+      modules.length > 0 ? modules.map((m) => `${m.type}(${m.pinKey})`).join(", ") : "none"
+    }`,
+  );
+
+  const conflicts = [];
+
+  for (let i = 0; i < modules.length; i++) {
+    for (let j = i + 1; j < modules.length; j++) {
+      const a = modules[i];
+      const b = modules[j];
+      const shared = a.pins.filter((p) => b.pins.includes(p));
+      if (shared.length > 0) {
+        conflicts.push(
+          `Pin conflict on ${shared.join(", ")} between ${a.type}(${a.pinKey}) and ${b.type}(${b.pinKey})`,
+        );
+      }
+    }
+  }
+
+  const ledEnableCalls = code.findCalls("led.enable");
+  const ledDisabled =
+    ledEnableCalls.some((c) => c.args[0] && c.args[0].trim() === "false") &&
+    !ledEnableCalls.some((c) => c.args[0] && c.args[0].trim() === "true");
+
+  if (!ledDisabled) {
+    for (const mod of modules) {
+      const sharedWithLed = mod.pins.filter((p) => LED_SHARED_PINS.includes(p));
+      if (sharedWithLed.length > 0) {
+        conflicts.push(
+          `Pin conflict on ${sharedWithLed.join(", ")}: ${mod.type}(${mod.pinKey}) shares pin(s) with micro:bit LED matrix (call led.enable(false) or choose another pin)`,
+        );
+      }
+    }
+  }
+
+  expect(conflicts).toEqual([], conflicts.join("; "));
+});
+
+// Task 2: Coin counter & TM1650 display
+test("TM1650 spawns on startup and displays 0", { tags: ["Task 2"] }, async ({ sim, expect }) => {
+  const seg = await sim.waitForModule("tm1650", 1, {
+    timeoutMs: 2500,
+    message: "Expected TM1650 7-segment display #1 to spawn on startup",
+  });
+  expect(seg.number()).toBe(0, "Expected TM1650 display to show 0 when the program starts");
+});
+
+test("Short coin passes (300ms and 200ms) increment TM1650 counter to 1 then 2", { tags: ["Task 2"] }, async ({ sim, expect, wait }) => {
+  const seg = await sim.waitForModule("tm1650", 1, {
+    timeoutMs: 2500,
+    message: "Expected TM1650 7-segment display #1 to exist",
+  });
+  const ir = await sim.waitForModule("ir", 1, {
+    timeoutMs: 2500,
+    message: "Expected IR obstacle sensor #1 to exist",
+  });
+
+  try {
+    ir.setObstacle(true);
+    await wait(300);
+    ir.setObstacle(false);
+    await wait(300);
+    expect(seg.number()).toBe(1, "Expected TM1650 to show 1 after first 300ms coin pass");
+
+    ir.setObstacle(true);
+    await wait(200);
+    ir.setObstacle(false);
+    await wait(300);
+    expect(seg.number()).toBe(2, "Expected TM1650 to show 2 after second 200ms coin pass");
+  } finally {
+    ir.setObstacle(false);
+  }
+});
+
+test("Obstacle held for 1000ms is not counted and leaves TM1650 at 0", { tags: ["Task 2"] }, async ({ sim, expect, wait }) => {
+  const seg = await sim.waitForModule("tm1650", 1, {
+    timeoutMs: 2500,
+    message: "Expected TM1650 7-segment display #1 to exist",
+  });
+  const ir = await sim.waitForModule("ir", 1, {
+    timeoutMs: 2500,
+    message: "Expected IR obstacle sensor #1 to exist",
+  });
+
+  try {
+    ir.setObstacle(true);
+    await wait(1000);
+    ir.setObstacle(false);
+    await wait(300);
+    expect(seg.number()).toBe(
+      0,
+      "Expected TM1650 to remain 0 after a 1000ms obstacle (exceeds 500ms jam threshold)",
+    );
+  } finally {
+    ir.setObstacle(false);
+  }
+});
+
+// Task 3: Servo release at 5 coins
+test("Servo starts at 90°, opens to 180° for 2s on 5th coin, resets count to 0, then counts 6th coin", { tags: ["Task 3"], timeoutMs: 20000 }, async ({ sim, expect, wait }) => {
+  const seg = await sim.waitForModule("tm1650", 1, {
+    timeoutMs: 2500,
+    message: "Expected TM1650 7-segment display #1 to exist",
+  });
+  const ir = await sim.waitForModule("ir", 1, {
+    timeoutMs: 2500,
+    message: "Expected IR obstacle sensor #1 to exist",
+  });
+  const servo = await sim.waitForModule("servo", 1, {
+    timeoutMs: 2500,
+    message: "Expected positional servo #1 to be spawned",
+  });
+
+  expect(servo.angle()).toBeCloseTo(90, 5, "Expected servo to start at 90°");
+
+  try {
+    for (let i = 1; i <= 4; i++) {
+      ir.setObstacle(true);
+      await wait(300);
+      ir.setObstacle(false);
+      await wait(500);
+    }
+
+    expect(seg.number()).toBe(4, "Expected TM1650 to show 4 after 4 coins before the 5th coin");
+
+    // 5th coin triggers servo release: do not insert an extra wait before the 1s 180° check
+    ir.setObstacle(true);
+    await wait(300);
+    ir.setObstacle(false);
+
+    await wait(1000);
+    expect(servo.angle()).toBeCloseTo(180, 5, "Expected servo to rotate to 180° after 5th coin");
+
+    await wait(2000);
+    expect(servo.angle()).toBeCloseTo(90, 5, "Expected servo to return to 90° after 2 seconds");
+    expect(seg.number()).toBe(0, "Expected TM1650 counter to reset to 0 after subtracting 5 coins");
+
+    // 6th coin increments counter to 1 while servo stays at 90°
+    ir.setObstacle(true);
+    await wait(300);
+    ir.setObstacle(false);
+    await wait(500);
+
+    expect(servo.angle()).toBeCloseTo(90, 5, "Expected servo to remain at 90° after 6th coin");
+    expect(seg.number()).toBe(1, "Expected TM1650 to show 1 after 6th coin");
+  } finally {
+    ir.setObstacle(false);
+  }
+});
+
+// Task 4: Jam / tamper protection
+test("Tamper test long: holding obstacle for 2000ms does not increase counter during or after hold", { tags: ["Task 4"], timeoutMs: 12000 }, async ({ sim, expect, wait }) => {
+  await assertTamperHold(sim, expect, wait, 2000, "Tamper long (2000ms)");
+});
+
+test("Tamper test fast: holding obstacle for 600ms does not increase counter during or after hold", { tags: ["Task 4"], timeoutMs: 10000 }, async ({ sim, expect, wait }) => {
+  await assertTamperHold(sim, expect, wait, 600, "Tamper fast (600ms)");
+});
